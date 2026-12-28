@@ -1,6 +1,6 @@
 'use strict';
 // 0.1.3 (karty, 28 Dec 2026: the check and the post took long): what Sales Import asks Tally, and that it stays as
-// accurate. Ledgers and GST details in one read; each date's sales only, once that matched the full read; the invoices
+// accurate. Each date's sales only, once that matched the full read; the invoices
 // by number, once that found every voucher the date reads found; only the invoices being posted are looked up; the
 // ledger found for a dealer code is saved for later imports. Scrolling is in the window test. All data is made up.
 const test = require('node:test');
@@ -59,12 +59,11 @@ test('first check proves the quick reads; later checks and posts ask Tally for t
     fake.voucher({ date: '2026-12-01', type: 'Purchase', number: 'P-1', party: 'Test Codealer One (10001TST)', amount: 500 })];
   const { call, dir } = await setUp(t, fake);
   const check = asked(fake, () => call('import:check'));
-  // First check: ledgers with GST in one read, each date in full, the date's sales and the numbers to prove the quick reads.
+  // First check: ledgers, their GST details, each date in full, the date's sales and the numbers to prove the quick reads.
   let { r: v, ids } = await check();
   assert.deepEqual(status(v), { '16/RS/26000001': 'inTally', '16/RS/26000002': 'ready', '16/RS/26000003': 'ready', '16/RS/26000004': 'ready' });
   // (the second date already by the quick read, proven on the first)
-  assert.deepEqual(ids, ['PICompanyList', 'SILedgers', 'PIVoucherTypes', 'PICostCentres', 'PIDayVouchers', 'SIDaySales', 'SIDaySales', 'SISalesByNumber']);
-  assert.ok(!ids.includes('PIPartyGst'));
+  assert.deepEqual(ids, ['PICompanyList', 'PILedgerList', 'PIPartyGst', 'PIVoucherTypes', 'PICostCentres', 'PIDayVouchers', 'SIDaySales', 'SIDaySales', 'SISalesByNumber']);
   const proven = JSON.parse(fs.readFileSync(path.join(dir, 'quick.json'), 'utf8'));
   assert.deepEqual(Object.keys(proven).sort(), ['TEST MOTORS 2026-27', 'TEST MOTORS 2026-27|number']);
   assert.ok(!JSON.stringify(proven).includes('ZZZ'), 'no GSTIN is kept');
@@ -75,7 +74,7 @@ test('first check proves the quick reads; later checks and posts ask Tally for t
   assert.ok(v.codes.every((c) => c.from === 'saved'));
   // Second check: one request for all four invoice numbers, no date reads.
   ({ r: v, ids } = await check());
-  assert.deepEqual(ids, ['PICompanyList', 'SILedgers', 'PIVoucherTypes', 'PICostCentres', 'SISalesByNumber']);
+  assert.deepEqual(ids, ['PICompanyList', 'PILedgerList', 'PIPartyGst', 'PIVoucherTypes', 'PICostCentres', 'SISalesByNumber']);
   assert.equal(status(v)['16/RS/26000001'], 'inTally'); assert.equal(v.savedCodes, 0);
   // Post one invoice: preview and post look up that invoice's number only; the ledger list read for the preview is used again.
   const key = v.rows.find((r) => r.invoice.invoiceNo === '16/RS/26000003').key;
@@ -88,7 +87,7 @@ test('first check proves the quick reads; later checks and posts ask Tally for t
   const postIds = fake.state.asked.slice();
   assert.equal(res.result.done.length, 1); assert.ok(res.result.landed[0].found);
   assert.equal(postIds.filter((x) => x === 'SISalesByNumber').length, 2, postIds.join(','));
-  assert.ok(!postIds.includes('PIDayVouchers') && !postIds.includes('SILedgers'), postIds.join(','));
+  assert.ok(!postIds.includes('PIDayVouchers') && !postIds.includes('PILedgerList'), postIds.join(','));
   assert.equal(status(res.view)['16/RS/26000003'], 'inTally');
   // The same invoice number on another date is found too, and never posted twice.
   fake.state.vouchers['2026-12-20'] = [fake.voucher({ date: '2026-12-20', type: 'Spare Sales', number: '16/RS/26000002', party: 'Test Codealer One (10001TST)', amount: -590 })];
@@ -153,4 +152,19 @@ test('the sales amount goes to the SPARE PARTS cost centre, as a sale entered by
   assert.match(P.buildVoucher(inv, s, { ...masters, costCentres: ['SPARES'] }).problems.join(' '), /cost centre "SPARE PARTS" is not in Tally/);
   assert.doesNotMatch(P.voucherXml(P.buildVoucher(inv, { ...s, costCentre: '' }, masters).voucher), /CATEGORYALLOCATIONS/);
   assert.doesNotMatch(P.voucherXml(P.buildVoucher(inv, s, { ...masters, ledgers: LEDGERS }).voucher), /CATEGORYALLOCATIONS/);
+});
+
+test("0.1.4: a Tally that can't give the GST details still gives its ledgers, and dealer codes are found", async (t) => {
+  const fake = createFake({ types: TYPES, ledgers: LEDGERS });
+  fake.state.gstFails = true;
+  const { call } = await setUp(t, fake);
+  const v = await call('import:check');
+  assert.deepEqual(v.codes.map((c) => [c.code, c.ledger]), [['10001TST', 'Test Codealer One (10001TST)'], ['20002TST', 'Test Codealer Two (20002TST)'], ['30003TST', 'Test Codealer Three (30003TST)']]);
+  assert.equal(status(v)['16/RS/26000002'], 'ready');
+});
+
+test('0.1.4: no ledgers from Tally stops the check with a plain message, instead of every code not found', async (t) => {
+  const fake = createFake({ types: TYPES, ledgers: [] });
+  const { call } = await setUp(t, fake);
+  await assert.rejects(call('import:check'), /Tally sent no ledgers/);
 });

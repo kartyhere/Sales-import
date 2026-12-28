@@ -97,10 +97,6 @@ function collectionRequest(id, type, fetch, company) {
 }
 const companiesRequest = () => collectionRequest('PICompanyList', 'Company', 'Name', '');
 const ledgersRequest = (company) => collectionRequest('PILedgerList', 'Ledger', 'Name,Parent,IsBillWiseOn,IsCostCentresOn', company);
-// Sales Import 0.1.3 (karty, 28 Dec 2026: the check took long): the ledger list and the party ledgers' GST details in one
-// read of Tally's ledgers, where they were two.
-const ledgersGstRequest = (company) => collectionRequest('SILedgers', 'Ledger', 'Name,Parent,IsBillWiseOn,IsCostCentresOn,PartyGSTIN,GSTRegistrationType,LedStateName,StateName,'
-  + 'LedGSTRegDetails.GSTIN,LedGSTRegDetails.GSTRegistrationType,LedGSTRegDetails.State,LedGSTRegDetails.ApplicableFrom,LedMailingDetails.State', company);
 // 1.0.237: the GST details of the party ledgers (GSTIN, registration type, state), read when posting or fixing bills.
 // Old and new TallyPrime keep them in different places; both are asked for. Kept in memory for that run only.
 const partyGstRequest = (company) => collectionRequest('PIPartyGst', 'Ledger', 'Name,Parent,PartyGSTIN,GSTRegistrationType,LedStateName,StateName,'
@@ -383,13 +379,17 @@ async function pickCompany(settings, { tally = ask } = {}) {
   if (!open.length) throw new Error('Tally has no company open.');
   throw new Error(`Tally has ${open.length} companies open (${open.join(', ')}). Type the one to post into in Settings › Tally.`);
 }
-// Company, ledgers (with the party ledgers' GST details, kept in memory only), voucher types and cost centres.
+// Company, ledgers, voucher types, cost centres, and the party ledgers' GST details (kept in memory only).
+// 0.1.4 (karty, 28 Dec 2026: 0.1.3 found no ledgers): the ledger list is its own plain read again, as in 0.1.2. 0.1.3
+// asked for the GST details in the same read, and a Tally that can't give those fields gave no ledgers at all. The GST
+// details are read on their own after it; if Tally can't give them, the check goes on without them, as before.
 async function readMasters(settings, { tally = ask } = {}) {
   const company = await pickCompany(settings, { tally });
   const s = { ...connection(settings), company };
-  const root = await tally(s, ledgersGstRequest(company));
-  const ledgers = readLedgers(root);
-  const partyGst = readPartyGst(root);
+  const ledgers = readLedgers(await tally(s, ledgersRequest(company)));
+  if (!ledgers.length) throw new Error(`Tally sent no ledgers for ${company}. Nothing was checked or posted. Check that the company is open in Tally, then try again.`);
+  let partyGst = null;
+  try { partyGst = readPartyGst(await tally(s, partyGstRequest(company))); } catch (e) { partyGst = null; }
   const types = readVoucherTypes(await tally(s, voucherTypesRequest(company)));
   let costCentres = null;
   try { costCentres = readCostCentres(await tally(s, costCentresRequest(company))); } catch (e) { costCentres = null; }
@@ -398,7 +398,7 @@ async function readMasters(settings, { tally = ask } = {}) {
 
 module.exports = {
   DEFAULTS, connection, xmlEscape, paise, ledgerKey, isoToTally, tallyToIso, parseXml, findAll,
-  companiesRequest, ledgersRequest, ledgersGstRequest, voucherTypesRequest, costCentresRequest, readCostCentres, dayVouchersRequest, dayKindRequest, dayBookRequest, salesByNumberRequest,
+  companiesRequest, ledgersRequest, voucherTypesRequest, costCentresRequest, readCostCentres, dayVouchersRequest, dayKindRequest, dayBookRequest, salesByNumberRequest,
   assertReadOnly, assertCreateVouchersOnly, assertAlterOneVoucher, send, ask, postXml, alterXml, readImportResponse, partyGstRequest, readPartyGst, readPartyGstFrom,
   readCompanies, readLedgers, readVoucherTypes, readVouchers, isPurchaseType,
   testConnection, fetchDayVouchers, fetchDayQuick, fetchDaySales, fetchSalesByNumber, isKindType, pickCompany, readMasters,
