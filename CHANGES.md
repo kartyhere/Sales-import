@@ -1,0 +1,18 @@
+# 0.1.2 — GST check, 51 paise round off, two sales ledgers (28 Dec 2026)
+- Two sales ledgers (karty, 28 Dec 2026): one for sales within the state (CGST + SGST), another for sales to other states (IGST), in Settings › Ledgers and per GST rate.
+- Round off at most 51 paise (karty, 28 Dec 2026), was ₹1: a bill whose taxable and GST are further from its Net Bill Amount waits To check.
+- Each row's GST is checked against its taxable (Part Amount less Discount Amount) at the file's rate, or 18% (IGST 18%, CGST 9% + SGST 9%) when the row has none, within 10 paise (karty, 28 Dec 2026). A row that doesn't match, or has both IGST and CGST/SGST, or no GST, holds its bill To check.
+
+# 0.1.1 — the Purchase Import look, with its colours (28 Dec 2026)
+- Settings › Colours, as in BOH's Purchase Import (karty, 28 Dec 2026): Graphite, Black, Blue and green, or Custom (background, primary and highlight picked, text colours chosen to stay readable), light or dark, with a preview. A choice shows at once, is kept on this computer and also colours the sign-in window. Everything else already uses Purchase Import's own style sheet and block look.
+
+# 0.1.0 — first version (28 Dec 2026)
+- Sales Import as its own app (karty, 28 Dec 2026), from the Sales Import section first built inside BOH (1.0.239, never released there).
+- Upload the co-dealer spare sales Excel; only invoices starting with 16/RS are read. Maruti, accessories and other rows are left out, counted and listed.
+- Each invoice's party ledger from its dealer code: set on the Dealer codes page (kept in Settings), else the one Tally ledger whose name carries the code.
+- Check with Tally (one invoice date per request) finds invoices already there; ticked ready invoices post as Sales vouchers after a preview: party Dr, sales Cr, CGST + SGST or IGST Cr, round off up to ₹1 (51 paise from 0.1.2), voucher number = invoice number, narration "Counter Sales(Spare)". The party's GSTIN, state and registration type go with each voucher from its Tally ledger.
+- Settings: Tally, voucher type and invoice series, ledgers (per GST rate too), the file's column headings, dealer codes, people who can sign in.
+- Reads karty's DMS counter sale report as it comes (format sent 28 Dec 2026): Party Code, Bill Number/ Ref Number, Bill Date, Part Amount less Discount Amount as taxable, the parts' CGS/SGS/IGS, Round Off Amount, Net Bill Amount (repeated on each row of a bill, taken once). Labour, labour GST or TCS on an invoice holds it To check. GST Number, PAN and VIN columns are never read. Headings can still be set in Settings › Columns.
+- Made for a PDF forced into Excel (karty, 28 Dec 2026): the heading coming again after a page break (columns taken afresh, also when they move), blank rows and page text are passed over; every row under the heading with words or figures but no bill number is listed under Lines left out; a row whose bill number sits in another column, or a bill with no date or dealer code on any row, still shows and waits To check. A bill whose rows don't add up to its Net Bill Amount waits To check, so a part row lost in the conversion can't post a short bill.
+- The report's period from the rows above the table, as Purchase Import reads it (karty, 28 Dec 2026), shown as Period in the file; a bill dated outside it waits To check.
+- Each entry's own bill date is the voucher date (karty, 28 Dec 2026: dates on each entry). When the Bill Date cell is empty or shifted, the one date written elsewhere on the row is taken (figures are never read as dates); more than one, or none on any row of the bill, waits To check. A period above the table is used only when the file has one.

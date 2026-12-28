@@ -1,0 +1,65 @@
+'use strict';
+// The real window against a pretend Tally: upload a made-up co-dealer spare sales Excel, check, set a missing dealer code's
+// ledger on the Dealer codes page, check again, preview and post, save the Excel, light theme, Settings › Columns.
+// LICENSE_TEST_OFF=1 LOGIN_TEST_USER='TEST USER' SHOTS=shots xvfb-run -a npx electron --no-sandbox --disable-gpu test/electron-smoke.cjs
+const { app } = require('electron');
+const path = require('node:path'), os = require('node:os'), fs = require('node:fs'), assert = require('node:assert');
+const XLSX = require('xlsx');
+const { salesSheet } = require('./fixtures.cjs'); const { createFake } = require('./fake-tally.cjs');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'si-smoke-'));
+app.setPath('userData', path.join(dir, 'data'));
+const file = path.join(dir, 'TEST co-dealer spare sales.xlsx');
+{ const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(salesSheet()), 'Sales'); XLSX.writeFile(wb, file); }
+process.env.SI_TEST_FILE = file; process.env.SI_TEST_OUT = path.join(dir, 'out.xlsx');
+const fake = createFake({
+  types: [{ name: 'Sales', parent: 'Sales' }, { name: 'Spare Sales', parent: 'Sales' }],
+  ledgers: [
+    { name: 'Test Codealer One (10001TST)', group: 'Sundry Debtors', billWise: true }, { name: 'Test Codealer Two (20002TST)', group: 'Sundry Debtors', billWise: true },
+    { name: 'Sales Spares 18%', group: 'Sales Accounts' }, { name: 'Interstate Sales Spares 18%', group: 'Sales Accounts' }, { name: 'Output CGST', group: 'Duties & Taxes' }, { name: 'Output SGST', group: 'Duties & Taxes' }, { name: 'Output IGST', group: 'Duties & Taxes' }, { name: 'Round Off', group: 'Indirect Expenses' },
+  ],
+});
+fake.state.vouchers['2026-12-01'] = [fake.voucher({ date: '2026-12-01', type: 'Spare Sales', number: '16/RS/26000001', party: 'Test Codealer One (10001TST)', amount: -1180 })];
+const problems = [];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let wc;
+const js = (c) => wc.executeJavaScript(c);
+async function until(c, ms = 20000) { const end = Date.now() + ms; while (Date.now() < end) { if (await js(c)) return; await wait(100); } throw new Error(`Timed out: ${c} | ${await js("document.getElementById('message').textContent")}`); }
+async function shot(n) { if (!process.env.SHOTS) return; await wait(250); fs.mkdirSync(process.env.SHOTS, { recursive: true }); fs.writeFileSync(path.join(process.env.SHOTS, `${n}.png`), (await wc.capturePage()).toPNG()); }
+const click = (id) => js(`document.getElementById('${id}').click()`);
+let port;
+async function run() {
+  await until("!document.body.classList.contains('booting')"); await shot('0-empty');
+  await js(`si.saveSettings(${JSON.stringify({ tally: { host: '127.0.0.1', port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off' })}).then(() => true)`);
+  wc.reload(); await wait(400); await until("document.readyState === 'complete' && !document.body.classList.contains('booting')");
+  assert.equal(await js("document.getElementById('whoName').textContent"), process.env.LOGIN_TEST_USER || 'TEST USER');
+  await click('openFile'); await until("/4 invoices read, period 01\\/12\\/2026 to 02\\/12\\/2026, 2 rows not 16\\/RS left out/.test(document.getElementById('message').textContent)");
+  await click('check'); await until("/^Checked\\. 2 ready to post, 1 already in Tally, 1 to check/.test(document.getElementById('message').textContent)"); assert.equal(await js("document.getElementById('periodText').textContent"), '01/12/2026 to 02/12/2026'); await shot('1-checked');
+  await js("document.querySelector('[data-page=codes]').click()"); await until("/30003TST/.test(document.getElementById('codeRows').textContent)");
+  await js("(()=>{const i=document.querySelector('#codeRows [data-code=\"30003TST\"]');i.value='Test Codealer One (10001TST)';i.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await until("/30003TST: Test Codealer One/.test(document.getElementById('toast').textContent)"); await shot('2-codes');
+  await js("document.querySelector('[data-page=sales]').click()");
+  await click('check'); await until("/^Checked\\. 3 ready to post/.test(document.getElementById('message').textContent)");
+  await click('postTally'); await until("document.getElementById('postDialog').open && document.querySelectorAll('#postRows tr').length === 3"); await shot('3-preview');
+  await click('postGo'); assert.match(await js("document.getElementById('postError').textContent"), /backup/); assert.equal(fake.state.posted.length, 0);
+  await js("document.getElementById('backupOk').checked = true"); await click('postGo');
+  await until("document.getElementById('doneDialog').open"); assert.match(await js("document.getElementById('doneBody').textContent"), /Posted\s*3/); assert.equal(fake.state.posted.length, 3); await shot('4-done');
+  await click('doneOk'); await until("[...document.querySelectorAll('#rows tr')].every((tr) => /In Tally/.test(tr.textContent))");
+  await click('saveExcel'); await until("/Saved/.test(document.getElementById('toast').textContent)"); assert.ok(XLSX.readFile(process.env.SI_TEST_OUT).Sheets.Sales);
+  await js("document.querySelector('[data-page=activity]').click()"); await until("/3 of 3 posted/.test(document.getElementById('activityList').textContent)"); await shot('5-activity');
+  await click('themeToggle'); await js("document.querySelector('[data-page=sales]').click()"); await shot('6-light');
+  await click('openSettings'); await js("document.querySelector('#setNav [data-panel=columns]').click()"); await until("document.querySelectorAll('#columnRows tr').length >= 10"); await shot('7-light-columns');
+  // Colours, as in Purchase Import: each palette, and Custom with its own background.
+  await js("document.querySelector('#setNav [data-panel=look]').click()"); await until("document.querySelectorAll('#paletteList [data-palette]').length >= 4");
+  await js("document.querySelector('#paletteList [data-palette=blue]') ? document.querySelector('#paletteList [data-palette=blue]').click() : document.querySelectorAll('#paletteList [data-palette]')[2].click()"); await shot('8-colours-palette');
+  await js("document.querySelector('#paletteList [data-palette=custom]').click()"); await until("!document.getElementById('customBox').hidden");
+  await js("(()=>{const i=document.getElementById('customBg');i.value='#3b2a1f';i.dispatchEvent(new Event('input',{bubbles:true}))})()");
+  await until("document.documentElement.dataset.palette === 'custom' && document.getElementById('customBgHex').textContent === '#3b2a1f'"); await shot('9-colours-custom');
+  await js("document.querySelector('#setNav [data-panel=people]').click()"); await until("/TEST USER|Nobody/.test(document.getElementById('people').textContent)");
+  assert.deepEqual(problems, []);
+}
+fake.listen(0).then((server) => {
+  port = server.address().port;
+  app.on('web-contents-created', (_e, c) => { wc = c; c.on('console-message', (e) => { if (e.level === 'error' || /Content Security|Uncaught/.test(e.message || '')) problems.push(e.message); });
+    c.once('did-finish-load', () => run().then(() => { console.log('WINDOW TEST OK'); app.exit(0); }, async (e) => { await shot('fail').catch(() => {}); console.error(e, problems); app.exit(1); })); });
+  require('../src/main.cjs');
+});

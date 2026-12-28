@@ -1,0 +1,305 @@
+'use strict';
+// The co-dealer spare sales of an import against Tally, the sales vouchers built from them, and posting them one at a time.
+// Tally is read one date per request (the invoice dates of the import), as Purchase Import does.
+// Sales Import began as a section of BOH (1.0.239) and became its own app (0.1.0, karty 28 Dec 2026). Nothing is sent to Tally
+// but Export reads until post(), which the person starts from the preview.
+// Voucher (karty, 26 Dec 2026): Sales, as an Accounting Invoice. Party (the co-dealer, found by its dealer code) Dr the
+// invoice total, bill by bill by the invoice number; sales ledger Cr the taxable value (by GST rate); CGST + SGST, or
+// IGST, Cr; round off for a difference up to ₹1. Voucher number and date: the invoice's own. Narration "Counter Sales(Spare)".
+const Tally = require('./tally.cjs');
+const { norm, round2 } = require('./sales.cjs');
+const S = require('./settings.cjs');
+
+const GAP_MS = 40;
+const MAX_DATES = 92;
+// A difference up to 51 paise goes to the round-off ledger (karty, 28 Dec 2026: never more than 51 p); more waits To check.
+const ROUND_LIMIT_PAISE = 51;
+const key = Tally.ledgerKey;
+// GST state codes and the state names Tally uses (as Purchase Import has them).
+const GST_STATES = { '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur', '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat', '26': 'Dadra and Nagar Haveli and Daman and Diu', '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman and Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh' };
+// The party's GST details for a voucher, as Tally copies them from the ledger into an entry made by hand.
+function partyGstFor(ledgerGst, homeState) {
+  if (!ledgerGst) return null;
+  const gstin = /^[0-9A-Z]{15}$/.test(ledgerGst.gstin || '') ? ledgerGst.gstin : '';
+  const state = ledgerGst.state || (gstin ? GST_STATES[gstin.slice(0, 2)] || '' : '');
+  if (!gstin && !state && !ledgerGst.regType) return null;
+  return { gstin, regType: ledgerGst.regType || (gstin ? 'Regular' : 'Unregistered'), state, placeOfSupply: GST_STATES[homeState] || '' };
+}
+const dmy = (iso) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '');
+const rupees = (paise) => (paise / 100).toFixed(2);
+
+// A voucher type made under Sales (followed up to 10 levels).
+function isSalesType(name, types) {
+  const by = new Map((types || []).map((x) => [key(x.name), x]));
+  let k = key(name);
+  for (let i = 0; i < 10 && k; i += 1) {
+    if (k === 'SALES') return true;
+    const x = by.get(k); if (!x) return false;
+    const p = key(x.parent); if (!p || p === k) return false;
+    k = p;
+  }
+  return false;
+}
+const LEDGER_SETS = new WeakMap();
+function ledgersOf(masters) {
+  if (!masters) return null;
+  let m = LEDGER_SETS.get(masters);
+  if (!m) { m = new Map(masters.ledgers.map((l) => [key(l.name), l])); LEDGER_SETS.set(masters, m); }
+  return m;
+}
+// The Tally ledgers whose name carries the dealer code on its own (as "Party name (10001TST)").
+const CODE_LEDGERS = new WeakMap();
+function ledgersWithCode(masters, code) {
+  if (!masters || !code) return [];
+  let m = CODE_LEDGERS.get(masters);
+  if (!m) { m = masters.ledgers.map((l) => ({ l, up: ` ${String(l.name).toUpperCase().replace(/[^A-Z0-9]+/g, ' ')} ` })); CODE_LEDGERS.set(masters, m); }
+  const want = ` ${String(code).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim()} `;
+  if (want.trim().length < 3) return [];
+  return m.filter((x) => x.up.includes(want)).map((x) => x.l);
+}
+// The party ledger for a dealer code: set in Settings › Dealer codes (or on the page); else the one Tally ledger whose name
+// carries the code; else Payables' invoice series with that party code (book: [{ partyCode, ledger }]).
+// known: code → ledger found in Tally's names at the last check, used while Tally's ledger list has not been read again.
+function partyFor(s, inv, masters, book, known = null) {
+  const set = (s.dealers || []).find((d) => d.code === inv.code);
+  if (set) return { ledger: set.ledger, from: 'set' };
+  if (!masters && known && known[inv.code]) return { ledger: known[inv.code], from: 'tally' };
+  const hits = ledgersWithCode(masters, inv.code);
+  if (hits.length === 1) return { ledger: hits[0].name, from: 'tally' };
+  if (hits.length > 1) {
+    // Several ledgers carry the code: a party (debtor or creditor) ledger, if only one of them is one.
+    const parties = hits.filter((l) => /SUNDRY|DEBTOR|CREDITOR|DEALER/i.test(l.group || ''));
+    if (parties.length === 1) return { ledger: parties[0].name, from: 'tally' };
+    return { ledger: '', from: '', many: hits.map((l) => l.name).slice(0, 5) };
+  }
+  const row = (book || []).find((r) => r.ledger && norm(r.partyCode) === norm(inv.code));
+  if (row) return { ledger: row.ledger, from: 'boh' };
+  return { ledger: '', from: '' };
+}
+// The party's GST state code: from its ledger's GSTIN in Tally, else from its state name.
+const STATE_CODES = Object.fromEntries(Object.entries(GST_STATES).map(([c, n]) => [key(n), c]));
+function partyState(gst) {
+  if (!gst) return '';
+  if (/^\d{2}[0-9A-Z]{13}$/.test(gst.gstin || '')) return gst.gstin.slice(0, 2);
+  return STATE_CODES[key(gst.state)] || '';
+}
+
+function narrationFor(inv, template) {
+  const fill = { invoice: inv.invoiceNo, invoiceDate: dmy(inv.invoiceDate), code: inv.code, dealer: inv.name };
+  return String(template == null ? S.NARRATION : template).split('|').map((part) => {
+    let had = false, empty = true;
+    const out = part.replace(/\{(\w+)\}/g, (all, k) => { if (!(k in fill)) return all; had = true; if (fill[k]) empty = false; return fill[k] || ''; });
+    return had && empty ? '' : out.trim();
+  }).filter(Boolean).join(' | ').slice(0, 500);
+}
+
+// The sales voucher for one invoice. Amounts in paise; lines are credits (a round off below zero is a debit).
+// partyGst: party ledger key → { gstin, regType, state } from Tally, when read (Check and Post read it).
+function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, known = null } = {}) {
+  const problems = []; const notes = [];
+  const ledgerSet = ledgersOf(masters);
+  const need = (name, what) => {
+    if (!name) { problems.push(`No ${what} ledger in Settings.`); return; }
+    if (ledgerSet && !ledgerSet.has(key(name))) problems.push(`The ${what} ledger "${name}" is not in Tally.`);
+  };
+  if (!s.voucherType) problems.push('No voucher type in Settings.');
+  else if (masters && !masters.types.some((v) => key(v.name) === key(s.voucherType))) problems.push(`The voucher type "${s.voucherType}" is not in Tally.`);
+  else if (masters && !isSalesType(s.voucherType, masters.types)) problems.push(`The voucher type "${s.voucherType}" is not a Sales type in Tally.`);
+  const party = partyFor(s, inv, masters, book, known);
+  if (!party.ledger) problems.push(party.many ? `${party.many.length} Tally ledgers carry the code ${inv.code}. Pick the party ledger for this code.` : inv.code ? `No party ledger for dealer code ${inv.code}.` : 'No party ledger (no dealer code).');
+  else need(party.ledger, 'party');
+  for (const x of inv.problems || []) problems.push(x);
+  if (inv.codes.length > 1) problems.push(`The rows of this invoice have more than one dealer code (${inv.codes.join(', ')}).`);
+  if (inv.invoiceDates.length > 1) problems.push(`The rows of this invoice have more than one date (${inv.invoiceDates.map(dmy).join(', ')}).`);
+  if (inv.taxable <= 0) problems.push('The taxable value is not above zero (a return?).');
+  if (inv.gst === 0) notes.push('No GST in the file.');
+  // Spare sales only (karty, 26 Dec 2026): labour or TCS on the invoice is not posted from here.
+  if (inv.labour) problems.push(`The invoice has a labour amount or labour GST (${rupees(Tally.paise(inv.labour))}). Only spare sales are posted from here.`);
+  if (inv.tcs) problems.push(`The invoice has TCS (${rupees(Tally.paise(inv.tcs))}), which is not posted from here.`);
+
+  // Which tax: the file's own columns; with one GST column, the party ledger's state in Tally (CGST + SGST in the
+  // company's state, IGST outside it). A party in another state with CGST + SGST in the file waits To check.
+  const ps = partyGst && party.ledger ? partyState(partyGst.get(key(party.ledger))) : '';
+  const mode = s.taxMode;
+  if (mode === 'file' && ps) {
+    const want = ps === s.homeState ? 'local' : 'inter';
+    const wrong = inv.rates.filter((r) => (r.kind === 'local' || r.kind === 'inter') && r.kind !== want);
+    if (wrong.length) problems.push(`The party ledger's GST state is ${ps}, so the tax should be ${want === 'local' ? 'CGST + SGST' : 'IGST'}, but the file has ${want === 'local' ? 'IGST' : 'CGST + SGST'}.`);
+  }
+  const lines = [];
+  const add = (ledger, paise, what) => {
+    if (!paise) return;
+    need(ledger, what);
+    const at = lines.find((l) => ledger && key(l.ledger) === key(ledger));
+    if (at) at.paise += paise; else lines.push({ ledger, paise, what });
+  };
+  let taxNote = '';
+  for (const r of inv.rates) {
+    const L = S.ledgersForRate(s, r.rate);
+    const tax = Tally.paise(r.cgst) + Tally.paise(r.sgst) + Tally.paise(r.igst) + Tally.paise(r.gstOne);
+    let kind = mode === 'igst' ? 'inter' : mode === 'local' ? 'local' : r.kind;
+    if (kind === 'unknown') {
+      kind = ps ? (ps === s.homeState ? 'local' : 'inter') : 'local';
+      taxNote = ps ? `One GST column in the file: posted as ${kind === 'local' ? 'CGST + SGST' : 'IGST'} by the party ledger's state.` : 'One GST column in the file: posted as CGST + SGST (the party ledger has no GST state in Tally).';
+    } else if (kind === 'none') kind = 'local';
+    else if (kind !== r.kind) taxNote = kind === 'inter' ? 'Posted as IGST (Settings: IGST only).' : 'Posted as CGST + SGST (Settings: CGST + SGST only).';
+    // A sale to another state (IGST) goes to its own sales ledger; one within the state to the other (karty, 28 Dec 2026).
+    if (kind === 'inter') add(L.salesIgst, Tally.paise(r.taxable), `sales to other states ${r.rate}%`);
+    else add(L.sales, Tally.paise(r.taxable), `sales within the state ${r.rate}%`);
+    if (!tax) continue;
+    if (kind === 'inter') add(L.igst, tax, `IGST ${r.rate}%`);
+    else if (r.kind === 'local') { add(L.cgst, Tally.paise(r.cgst), `CGST ${r.rate / 2}%`); add(L.sgst, Tally.paise(r.sgst), `SGST ${r.rate / 2}%`); }
+    else { const half = Math.round(tax / 2); add(L.cgst, half, `CGST ${r.rate / 2}%`); add(L.sgst, tax - half, `SGST ${r.rate / 2}%`); }
+  }
+  const cr = lines.reduce((x, l) => x + l.paise, 0);
+  // The total: the file's invoice total where it has one; else taxable + GST + the file's round off; else rounded to whole
+  // rupees when Settings says so.
+  let total;
+  if (inv.total !== null) total = Tally.paise(inv.total);
+  else if (inv.roundOff !== null) total = cr + Tally.paise(inv.roundOff);
+  else total = s.roundTotal ? Math.round(cr / 100) * 100 : cr;
+  const diff = total - cr;
+  if (diff) {
+    if (Math.abs(diff) <= ROUND_LIMIT_PAISE) add(s.roundLedger, diff, 'round off');
+    else problems.push(`Taxable and GST add up to ${rupees(cr)}, not the invoice total ${rupees(total)}: the round off would be ${rupees(Math.abs(diff))}, more than 51 paise.`);
+  }
+  if (inv.total !== null && inv.roundOff !== null && Math.abs(diff - Tally.paise(inv.roundOff)) > 1 && Math.abs(diff) <= ROUND_LIMIT_PAISE) problems.push(`The file's round off is ${rupees(Tally.paise(inv.roundOff))}, but its total less taxable and GST is ${rupees(diff)}.`);
+  const partyMaster = ledgerSet && party.ledger ? ledgerSet.get(key(party.ledger)) : null;
+  const voucher = {
+    date: inv.invoiceDate, voucherType: s.voucherType, number: s.numbering === 'invoice' ? inv.invoiceNo : '',
+    reference: inv.invoiceNo, referenceDate: inv.invoiceDate, party: party.ledger, partyFrom: party.from, code: inv.code,
+    billWise: !!(partyMaster && partyMaster.billWise), billRef: inv.invoiceNo,
+    narration: narrationFor(inv, s.narration), total, lines, taxNote, notes,
+  };
+  return { voucher, problems: [...new Set(problems)] };
+}
+
+// Tally's Accounting Invoice, as Purchase Import posts its bills (1.0.235), with the sides of a sale: the party is debited
+// (ISDEEMEDPOSITIVE Yes, a negative amount), the sales and tax lines credited.
+function voucherXml(v) {
+  const d = Tally.isoToTally(v.date), x = Tally.xmlEscape;
+  const amt = rupees(v.total);
+  let out = `<VOUCHER VCHTYPE="${x(v.voucherType)}" ACTION="Create" OBJVIEW="Invoice Voucher View">`
+    + `<DATE>${d}</DATE><EFFECTIVEDATE>${d}</EFFECTIVEDATE><VOUCHERTYPENAME>${x(v.voucherType)}</VOUCHERTYPENAME>`
+    + (v.number ? `<VOUCHERNUMBER>${x(v.number)}</VOUCHERNUMBER>` : '')
+    + `<REFERENCE>${x(v.reference)}</REFERENCE>` + (v.referenceDate ? `<REFERENCEDATE>${Tally.isoToTally(v.referenceDate)}</REFERENCEDATE>` : '')
+    + `<PARTYLEDGERNAME>${x(v.party)}</PARTYLEDGERNAME><PARTYNAME>${x(v.party)}</PARTYNAME>`
+    + (v.gst ? `${v.gst.gstin ? `<PARTYGSTIN>${x(v.gst.gstin)}</PARTYGSTIN>` : ''}${v.gst.regType ? `<GSTREGISTRATIONTYPE>${x(v.gst.regType)}</GSTREGISTRATIONTYPE>` : ''}${v.gst.state ? `<STATENAME>${x(v.gst.state)}</STATENAME>` : ''}<COUNTRYOFRESIDENCE>India</COUNTRYOFRESIDENCE>${v.gst.placeOfSupply ? `<PLACEOFSUPPLY>${x(v.gst.placeOfSupply)}</PLACEOFSUPPLY>` : ''}` : '')
+    + `<NARRATION>${x(v.narration)}</NARRATION>`
+    + '<ISINVOICE>Yes</ISINVOICE><PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW><VCHENTRYMODE>Accounting Invoice</VCHENTRYMODE>'
+    + `<LEDGERENTRIES.LIST><LEDGERNAME>${x(v.party)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-${amt}</AMOUNT>`
+    + (v.billWise ? `<BILLALLOCATIONS.LIST><NAME>${x(v.billRef)}</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>-${amt}</AMOUNT></BILLALLOCATIONS.LIST>` : '')
+    + '</LEDGERENTRIES.LIST>';
+  for (const l of v.lines) {
+    const credit = l.paise > 0;
+    const a = `${credit ? '' : '-'}${rupees(Math.abs(l.paise))}`;
+    out += `<LEDGERENTRIES.LIST><LEDGERNAME>${x(l.ledger)}</LEDGERNAME><ISDEEMEDPOSITIVE>${credit ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>${a}</AMOUNT></LEDGERENTRIES.LIST>`;
+  }
+  return out + '</VOUCHER>';
+}
+function importEnvelope(v, company) {
+  return '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA>'
+    + `<REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES>${company ? `<SVCURRENTCOMPANY>${Tally.xmlEscape(company)}</SVCURRENTCOMPANY>` : ''}</STATICVARIABLES></REQUESTDESC>`
+    + `<REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF">${voucherXml(v)}</TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`;
+}
+
+// ---------- already in Tally? ----------
+// A voucher on the invoice date is this sale when its voucher number, reference or a bill name is the invoice number.
+function findInTally(inv, vouchers, party) {
+  const n = norm(inv.invoiceNo);
+  const hits = [];
+  for (const v of vouchers || []) {
+    if (v.cancelled || v.optional) continue;
+    const by = norm(v.number) === n ? 'Voucher no.' : norm(v.reference) === n ? 'Reference' : v.entries.some((e) => e.bills.some((b) => norm(b) === n)) ? 'Bill name' : '';
+    if (!by) continue;
+    const own = party ? v.entries.filter((e) => key(e.ledger) === key(party) && e.side === 'Dr') : [];
+    const list = own.length ? own : v.entries.filter((e) => e.side === 'Dr');
+    hits.push({ number: v.number, type: v.type, party: v.party, by, amount: list.reduce((x, e) => x + e.amount, 0), sameParty: !party || !v.party || key(v.party) === key(party) });
+  }
+  return hits;
+}
+
+// Every invoice of the import with its status: inTally, ready, toCheck, posted (by this app, not seen in Tally since),
+// unchecked (Tally not read yet).
+function checkBills({ invoices, settings, vouchersByDate = null, masters = null, posted = {}, book = [], partyGst = null, known = null }) {
+  const s = S.cleanSettings(settings);
+  const rows = invoices.map((inv) => {
+    const { voucher, problems } = buildVoucher(inv, s, masters, { book, partyGst, known });
+    const vouchers = vouchersByDate ? (vouchersByDate[voucher.date] || null) : null;
+    const hits = vouchers ? findInTally(inv, vouchers, voucher.party) : [];
+    const was = posted[inv.key];
+    let status = 'ready', reason = '';
+    const exact = hits.find((h) => h.amount === voucher.total && h.sameParty);
+    if (exact) { status = 'inTally'; reason = `In Tally as ${exact.type || 'voucher'} ${exact.number || '(no number)'} (found by ${exact.by.toLowerCase()})${was ? ', posted by this app' : ''}.`; }
+    else if (hits.length) { const h = hits[0]; status = 'toCheck'; reason = `Tally has ${h.type || 'a voucher'} ${h.number || ''} with this number but ${h.sameParty ? '' : `party ${h.party} and `}amount ${rupees(h.amount)}.`.replace(/\s+/g, ' '); }
+    else if (was) { status = 'toCheck'; reason = `Posted by this app on ${dmy(String(was.at || '').slice(0, 10))}, but not found in Tally on ${dmy(voucher.date)}. Look in Tally before posting again.`; }
+    else if (problems.length) { status = 'toCheck'; reason = problems.join(' '); }
+    else if (!vouchers) { status = 'unchecked'; reason = 'Check with Tally first.'; }
+    else if (voucher.taxNote) reason = voucher.taxNote;
+    return { key: inv.key, invoice: inv, voucher, problems, status, reason };
+  });
+  rows.sort((x, y) => x.voucher.date.localeCompare(y.voucher.date) || x.invoice.invoiceNo.localeCompare(y.invoice.invoiceNo, 'en', { numeric: true }));
+  return { rows, summary: summarize(rows) };
+}
+function summarize(rows) {
+  const sum = (list) => ({ count: list.length, amount: round2(list.reduce((x, r) => x + r.voucher.total, 0) / 100) });
+  const by = (st) => rows.filter((r) => r.status === st);
+  return { all: sum(rows), inTally: sum(by('inTally')), ready: sum(by('ready')), toCheck: sum(by('toCheck')), posted: sum(by('posted')), unchecked: sum(by('unchecked')) };
+}
+const datesOf = (invoices) => [...new Set(invoices.map((i) => i.invoiceDate).filter(Boolean))].sort();
+// Company, ledgers and voucher types, then each date's vouchers (one date per request), keeping the sales.
+async function readTally(settings, dates, { tally = Tally.ask, onDate = () => {}, masters: known = null } = {}) {
+  const s = S.cleanSettings(settings);
+  if (dates.length > MAX_DATES) throw new Error(`The invoices cover ${dates.length} dates. Import at most ${MAX_DATES} dates at a time.`);
+  const masters = known || await Tally.readMasters(s.tally, { tally });
+  const conn = { ...s.tally, company: masters.company };
+  const typesKnown = (masters.types || []).some((x) => isSalesType(x.name, masters.types));
+  const vouchersByDate = {};
+  for (let i = 0; i < dates.length; i += 1) {
+    onDate(i, dates.length, dates[i]);
+    const list = await Tally.fetchDayVouchers(conn, dates[i], { tally });
+    vouchersByDate[dates[i]] = typesKnown ? list.filter((v) => isSalesType(v.type, masters.types)) : list;
+  }
+  return { masters, vouchersByDate };
+}
+function planFrom(check, keys) {
+  const want = new Set(keys || []);
+  const rows = check.rows.filter((r) => want.has(r.key) && r.status === 'ready');
+  const skipped = [...want].filter((k) => !rows.some((r) => r.key === k)).map((k) => { const r = check.rows.find((x) => x.key === k); return { key: k, invoiceNo: r ? r.invoice.invoiceNo : '', why: r ? r.reason || r.status : 'No longer in the import.' }; });
+  return { dates: [...new Set(rows.map((r) => r.voucher.date))], rows, skipped, total: rows.reduce((x, r) => x + r.voucher.total, 0) };
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// One voucher per request. A sale Tally refuses is set aside with Tally's reason and the rest still go in; posting stops
+// only when Tally cannot be reached. Then each date is read back to see which landed.
+async function post(settings, company, plan, { tally = Tally.ask, send = Tally.postXml, onProgress = () => {}, onPosted = () => {}, gap = GAP_MS, partyGst = null } = {}) {
+  const s = S.cleanSettings(settings);
+  const conn = { ...s.tally, company };
+  const done = [], failed = []; let stopped = null;
+  for (let i = 0; i < plan.rows.length; i += 1) {
+    const row = plan.rows[i];
+    if (i) await wait(gap);
+    onProgress(i, plan.rows.length, `${dmy(row.voucher.date)} · ${row.invoice.invoiceNo}`);
+    const gst = partyGst && s.sendPartyGst ? partyGstFor(partyGst.get(key(row.voucher.party)), s.homeState) : null;
+    let r;
+    try { r = await send(conn, importEnvelope(gst ? { ...row.voucher, gst } : row.voucher, company)); }
+    catch (e) { stopped = { key: row.key, invoiceNo: row.invoice.invoiceNo, why: e.message }; break; }
+    if (r.created !== 1 || r.errors) {
+      failed.push({ key: row.key, invoiceNo: row.invoice.invoiceNo, why: r.messages.join(' ') || `Tally created ${r.created} voucher(s) with ${r.errors} error(s).` });
+      if (r.created >= 1) { done.push({ key: row.key, invoiceNo: row.invoice.invoiceNo, total: row.voucher.total, lastId: r.lastId, withError: true }); onPosted(row, r); }
+      continue;
+    }
+    done.push({ key: row.key, invoiceNo: row.invoice.invoiceNo, total: row.voucher.total, lastId: r.lastId });
+    onPosted(row, r);
+  }
+  onProgress(plan.rows.length, plan.rows.length, 'Reading the dates back from Tally…');
+  let landed = null;
+  try {
+    const byDate = {};
+    for (const d of [...new Set(done.map((x) => plan.rows.find((r) => r.key === x.key).voucher.date))]) byDate[d] = await Tally.fetchDayVouchers(conn, d, { tally });
+    landed = done.map((d) => { const row = plan.rows.find((x) => x.key === d.key); const h = findInTally(row.invoice, byDate[row.voucher.date], row.voucher.party).find((x) => x.amount === d.total); return { ...d, found: !!h, tallyNumber: h ? h.number : '' }; });
+  } catch (e) { landed = null; }
+  const tried = new Set([...done.map((d) => d.key), ...failed.map((f) => f.key), ...(stopped ? [stopped.key] : [])]);
+  return { done, failed, stopped, landed, notTried: plan.rows.filter((r) => !tried.has(r.key)).map((r) => r.invoice.invoiceNo) };
+}
+
+module.exports = { GST_STATES, partyGstFor, isSalesType, partyFor, partyState, ledgersWithCode, narrationFor, buildVoucher, voucherXml, importEnvelope, findInTally, checkBills, summarize, datesOf, readTally, planFrom, post, dmy, rupees, MAX_DATES };

@@ -1,0 +1,113 @@
+/* Purchase Import: the few pieces Bank Receipt Check's style.css does not have. Tokens only. */
+.logo .lg-mark-in { fill: none; stroke: var(--t-brand); stroke-width: 14; stroke-linecap: square; }
+.steps { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.table-tools { display: flex; align-items: flex-end; gap: 8px; margin: 10px 0 8px; flex: none; }
+.table-tools .hint { margin: 0 0 8px; white-space: nowrap; }
+.table-tools { flex-wrap: wrap; row-gap: 6px; }
+.table-tools button { flex: none; white-space: nowrap; }
+.inline-field { flex: 0 1 280px; }
+.inline-field input { height: 34px; font-size: 13px; }
+td .party-input, td .own-input { height: 32px; font-size: 13px; min-width: 220px; border: 2px solid var(--t-brand-line); }
+td .own-input { min-width: 150px; font-family: var(--font-mono, inherit); }
+td .party-input.bad, td .own-input.bad { border-color: var(--t-danger); }
+td small.from { display: block; color: var(--t-muted); font-size: 11.5px; margin-top: 3px; }
+td.note { min-width: 220px; max-width: 360px; font-size: 12.5px; color: var(--t-muted); white-space: normal; }
+td.note.bad { color: var(--t-danger); }
+tr.is-hidden { display: none; }
+/* 0.6.0 Sort, filter and search on the bills table (karty, 23 Dec 2026). The header block stays on top as one piece. */
+#tableWrap thead { position: sticky; top: 0; z-index: 2; }
+#tableWrap thead th { position: static; }
+#tableWrap th button.sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; }
+#tableWrap th button.sort::after { content: "↕"; opacity: .35; font-size: 11px; }
+#tableWrap th[aria-sort="ascending"] button.sort::after { content: "▲"; opacity: 1; color: var(--t-brand); }
+#tableWrap th[aria-sort="descending"] button.sort::after { content: "▼"; opacity: 1; color: var(--t-brand); }
+#tableWrap th button.sort:hover { color: var(--t-text); }
+#tableWrap th button.sort:focus-visible { outline: 2px solid var(--t-brand); outline-offset: 2px; }
+#tableWrap tr.filters th { padding: 4px 6px 6px; border-top: 1px solid var(--t-line); }
+#tableWrap tr.filters input, #tableWrap tr.filters select { width: 100%; min-width: 64px; height: 28px; padding: 0 6px; font-family: var(--ui-font); font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--t-text); background: var(--t-surface); }
+#tableWrap tr.filters th.num input { text-align: right; }
+#tableWrap tr.filters .on { border-color: var(--t-brand); box-shadow: inset 0 0 0 1px var(--t-brand); }
+.parties-wrap { max-height: 260px; overflow: auto; border: 1px solid var(--t-line-strong); margin: 8px 0; }
+.parties-wrap input { height: 34px; font-size: 13px; }
+.parties-wrap td { padding: 6px 8px; }
+.settings-body { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 16px; min-height: 0; }
+.toast { position: fixed; bottom: 22px; right: 28px; max-width: 470px; padding: 12px 15px 12px 16px; background: var(--t-raised, var(--t-surface)); border: 1px solid var(--t-line-strong); box-shadow: inset 3px 0 var(--t-brand); font-size: 13px; z-index: 10; }
+.toast.bad { color: var(--t-danger); box-shadow: inset 3px 0 var(--t-danger); }
+/* 0.4.0 polish: the import table reads as one line a bill where it can. */
+#rows td { padding: 8px 10px; }
+#rows td.sup { min-width: 190px; }
+#rows td:nth-child(2), #rows td:nth-child(3), #rows td.num { white-space: nowrap; }
+.signed-in { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.debit-lines { font-size: 12px; color: var(--t-muted); white-space: normal; }
+#postCards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+/* 1.0.237: Maruti and Co-dealer in one post. Each section's bills under a group row in the preview. */
+#postRows tr.group td { background: var(--t-sunken); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .1em; color: var(--t-muted); border-top: 2px solid var(--t-line-strong); padding: 8px 10px; }
+#doneBody .fact-grid + .fact-grid { border-top: 0; }
+
+/* BOH 1.0.236 (karty, 23 Dec 2026): the preview and the result window in BOH's block look. Facts sit in one strip of
+   cells that share a hairline (no tall empty boxes), labels in mono capitals, values in Archivo; rows start at the top. */
+#postDialog form, #doneDialog form { align-content: start; gap: 15px; }
+.fact-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--t-line); border: 1px solid var(--t-line); margin: 0; padding: 0; }
+.fact-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fact-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fact { background: var(--t-surface); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fact > span { font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; text-transform: uppercase; letter-spacing: .1em; color: var(--t-muted); }
+.fact > strong { font-family: var(--font-display); font-size: 17px; font-weight: 560; letter-spacing: -.02em; overflow-wrap: anywhere; color: var(--t-text); }
+.fact > small { color: var(--t-muted); font-size: 12px; }
+.fact.ok > strong { color: var(--t-brand); }
+.fact.bad > strong { color: var(--t-danger); }
+.post-progress { margin: 0; gap: 14px; }
+.post-progress .pcount { font-family: var(--font-mono); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .1em; color: var(--t-text); white-space: nowrap; }
+.post-progress .plabel { min-width: 0; font-family: var(--font-mono); font-size: 10.5px; }
+#doneDialog { width: min(560px, 100vw - 40px); }
+#doneBody { display: grid; gap: 12px; }
+#doneBody .issue { margin: 0; }
+#doneBody > p { margin: 0; font-size: 13px; color: var(--t-muted); }
+/* The preview's rows take their own height; only the bill table scrolls (the stretch row used to fall on the fact strip). */
+#postDialog form { height: auto; max-height: calc(100vh - 90px); grid-template-rows: none; grid-auto-rows: auto; }
+#postDialog .post-table { max-height: max(160px, calc(100vh - 470px)); min-height: 0; }
+
+/* 1.0.236: Edit on each bill, bills Tally refused, Activity. */
+.row-edit { display: inline-flex; margin-top: 6px; min-height: 26px; padding: 0 8px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .1em; background: var(--t-bg); color: var(--t-text); border: 1px solid var(--t-line-strong); cursor: pointer; }
+.row-edit:hover, .row-edit:focus-visible { background: var(--t-brand-fill); color: var(--t-brand-ink); }
+.from.edited { color: var(--t-warn); }
+.failed-panel { border: 1px solid var(--t-danger-line); border-left: 4px solid var(--t-danger); padding: 16px 18px; margin: 0 0 16px; background: var(--t-surface); display: grid; gap: 8px; }
+.failed-panel h3 { margin: 0; font-family: var(--font-display); font-size: 17px; font-weight: 560; letter-spacing: -.03em; color: var(--t-danger); }
+.failed-panel .eyebrow { margin: 0; color: var(--t-danger); }
+.failed-table { max-height: 260px; }
+.failed-table td.actions { white-space: nowrap; }
+.failed-table td.actions button + button { margin-left: 6px; }
+#editDialog { width: min(640px, 100vw - 40px); }
+.edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.edit-grid .wide { grid-column: 1 / -1; }
+.edit-rates { max-height: 260px; }
+.num-input { width: 140px; text-align: right; font-variant-numeric: tabular-nums; }
+.danger-text { color: var(--t-danger); }
+.activity-list { display: grid; gap: 10px; margin-top: 14px; }
+.activity-day { border: 1px solid var(--t-line); background: var(--t-surface); }
+.activity-day > summary { display: flex; gap: 16px; align-items: baseline; padding: 12px 14px; cursor: pointer; list-style: none; }
+.activity-day > summary::-webkit-details-marker { display: none; }
+.activity-day > summary::before { content: "+"; font-family: var(--font-mono); color: var(--t-muted); width: 12px; }
+.activity-day[open] > summary::before { content: "−"; }
+.activity-day > summary strong { font-family: var(--font-display); font-size: 17px; font-weight: 560; }
+.activity-day > summary span { color: var(--t-muted); font-size: 13px; }
+.activity-day > summary:hover { background: var(--t-hover); }
+.activity-post { border-top: 1px solid var(--t-line); padding: 12px 14px; display: grid; gap: 8px; }
+.activity-post header { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.activity-post p { margin: 0; }
+.activity-table { max-height: 360px; }
+/* The small tables (Not posted, Edit's rates, Activity) take only the height of their rows. */
+.failed-table, .edit-rates, .activity-table { height: auto; min-height: 0; flex: none; }
+/* 1.0.237: GST details on posted bills. */
+#fixDialog form { height: auto; max-height: calc(100vh - 90px); grid-template-rows: none; grid-auto-rows: auto; align-content: start; gap: 15px; }
+#fixDialog .fix-table { height: auto; min-height: 0; max-height: max(160px, calc(100vh - 470px)); flex: none; }
+/* Reconciliation with subledger (1.0.238) */
+td.num.bad { color: var(--t-danger); }
+.sub-codes select { min-width: 150px; }
+.sub-skipped > summary { cursor: pointer; list-style: none; font-weight: 560; }
+.sub-skipped > summary::-webkit-details-marker { display: none; }
+.sub-skipped > summary::before { content: "+"; font-family: var(--font-mono); color: var(--t-muted); display: inline-block; width: 16px; }
+.sub-skipped[open] > summary::before { content: "−"; }
+.sub-skipped[open] > summary { margin-bottom: 12px; }
+#subTableWrap { flex: none; }
+.table-wrap.sub-small { height: auto; min-height: 0; max-height: 320px; }

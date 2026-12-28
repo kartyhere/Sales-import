@@ -1,0 +1,51 @@
+{
+  "name": "sales-import",
+  "version": "0.1.2",
+  "description": "Posts co-dealer spare sales (16/RS invoices) from Excel into Tally as sales vouchers, each party found by its dealer code",
+  "main": "src/main.cjs",
+  "author": "Karthik",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "smoke": "electron test/electron-smoke.cjs",
+    "dist:win": "electron-builder --win portable --x64"
+  },
+  "dependencies": {
+    "xlsx": "file:vendor/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "electron": "39.8.10",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "com.salesimport.app",
+    "productName": "Sales Import",
+    "asar": true,
+    "compression": "normal",
+    "files": [
+      "src/**/*",
+      "package.json",
+      "node_modules/xlsx/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Sales-Import-${version}.exe",
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Sales-Import-${version}.exe"
+    }
+  }
+}

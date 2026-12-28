@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en-IN" data-theme="dark">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' ; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+
+<meta charset="utf-8">
+<title>Sales Import</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="purchase.css">
+<link rel="stylesheet" href="sales.css">
+<script src="theme.js"></script>
+</head>
+<body class="booting">
+<div class="app-shell">
+  <aside class="sidebar" aria-label="Menu">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 256 256" aria-hidden="true" focusable="false"><rect class="lg-bg" x="8" y="8" width="240" height="240"/><path class="lg-paper" d="M58 70 h140 v130 h-140 z"/><rect class="lg-bg" x="58" y="70" width="140" height="22"/><rect class="lg-line" x="78" y="112" width="70" height="10"/><rect class="lg-line" x="78" y="136" width="54" height="10"/><rect class="lg-line" x="78" y="160" width="62" height="10"/><path class="lg-mark-in" d="M128 80 v-62 m-24 24 l24 -24 l24 24"/></svg>
+      <div><h1>Sales Import</h1><p>Co-dealer spare sales into Tally</p></div>
+    </div>
+    <p class="eyebrow">Sales</p>
+    <nav class="side-nav" aria-label="Pages">
+      <button id="navSales" class="nav-button current" type="button" data-page="sales"><span class="nav-no" aria-hidden="true">1</span><span class="nav-text">Co-dealer spare sales<small>16/RS invoices from the Excel</small></span><span class="badge" id="salesBadge" hidden></span></button>
+      <button id="navCodes" class="nav-button" type="button" data-page="codes"><span class="nav-no" aria-hidden="true">2</span><span class="nav-text">Dealer codes<small>The party ledger for each code</small></span><span class="badge" id="codesBadge" hidden></span></button>
+      <button id="navActivity" class="nav-button" type="button" data-page="activity"><span class="nav-no" aria-hidden="true">A</span><span class="nav-text">Activity<small>Every post, day by day</small></span></button>
+    </nav>
+    <p class="eyebrow">App</p>
+    <button id="openSettings" class="nav-button" type="button"><span class="nav-no" aria-hidden="true">S</span><span class="nav-text">Settings<small>Tally, colours, ledgers, columns, people</small></span></button>
+    <div class="sidebar-note">
+      <strong>Saved on this computer</strong>
+      <span>Only co-dealer spare sales (invoice numbers starting with the series in Settings, 16/RS) are read. Maruti and accessories invoices in the file are left out and counted.</span>
+      <span id="version"></span>
+      <div class="signed-in"><span>Signed in as <b id="whoName">–</b></span><button id="signOut" type="button" class="small secondary">Sign out</button></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <p class="eyebrow">Sales import</p>
+        <h2 class="page-title" id="pageTitle">Co-dealer spare sales</h2>
+      </div>
+      <div class="working" aria-live="polite">
+        <span class="label">Period in the file</span>
+        <strong id="periodText">–</strong>
+      </div>
+      <button id="themeToggle" class="icon theme" type="button" data-theme-toggle aria-label="Switch to light theme" title="Switch theme"><span aria-hidden="true" id="themeIcon">☀</span></button>
+    </header>
+
+    <div class="view" id="salesView">
+      <section class="steps" aria-label="Steps">
+        <div class="step" data-step="1"><span class="step-no">01</span><button id="openFile" type="button">Upload sales Excel</button><small>The co-dealer spare sales Excel. A new file replaces the last one.</small><span class="step-state" data-state-for="1"></span></div>
+        <div class="step" data-step="2"><span class="step-no">02</span><button id="check" type="button" disabled>Check with Tally</button><small>Finds the invoices already in Tally, reading one date at a time.</small><span class="step-state" data-state-for="2"></span></div>
+        <div class="step" data-step="3"><span class="step-no">03</span><button id="goCodes" type="button" disabled>Dealer codes</button><small>The Tally party ledger for each dealer code in the file.</small><span class="step-state" data-state-for="3"></span></div>
+        <div class="step" data-step="4"><span class="step-no">04</span><button id="postTally" type="button" class="primary" disabled>Post ticked sales…</button><small>A preview opens first; nothing goes in until you press Post.</small><span class="step-state" data-state-for="4"></span></div>
+        <div class="step" data-step="5"><span class="step-no">05</span><button id="saveExcel" type="button" class="secondary" disabled>Save as Excel</button><small>Optional: the invoices and their status.</small><span class="step-state" data-state-for="5"></span></div>
+      </section>
+      <div id="progress" class="progress" hidden><div class="bar" role="progressbar" aria-label="Working with Tally" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><span class="plabel"></span></div>
+      <div id="setupNote" class="notice danger-edge" role="alert" hidden></div>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+      <p id="fileInfo" class="info"></p>
+      <section id="summary" class="summary" aria-label="Summary of the import"></section>
+      <section id="failedPanel" class="panel failed-panel" aria-labelledby="failedHead" hidden>
+        <p class="eyebrow">Not posted</p>
+        <h3 id="failedHead">Invoices Tally refused</h3>
+        <p class="hint">The other invoices went in. Fix the cause in Tally or in Settings, then post again. Dismiss takes an invoice off this list.</p>
+        <div class="table-wrap failed-table"><table><thead><tr><th>Invoice date</th><th>Invoice No.</th><th>Party ledger</th><th class="num">Amount</th><th>Tally's reason</th><th></th></tr></thead><tbody id="failedRows"></tbody></table></div>
+      </section>
+      <details id="leftOut" class="panel left-out" hidden><summary id="leftOutHead"></summary><p class="hint" id="leftOutText"></p><div class="table-wrap sub-small"><table><thead><tr><th class="num">Row</th><th>Invoice No.</th><th>Why</th></tr></thead><tbody id="leftOutRows"></tbody></table></div></details>
+      <div class="table-tools" id="tableTools" hidden>
+        <button id="selectReady" type="button" class="small">Tick ready shown</button>
+        <button id="selectNone" type="button" class="small secondary">Untick all</button>
+        <span id="tickTotals" class="hint"></span>
+        <span class="spacer"></span>
+        <label class="field inline-field">Show<select id="showStatus"><option value="">All invoices</option><option value="ready">Ready</option><option value="toCheck">To check</option><option value="unchecked">Not checked</option><option value="inTally">In Tally</option><option value="posted">Posted</option></select></label>
+        <span id="shownCount" class="hint"></span>
+        <label class="field inline-field">Search<input id="find" type="search" placeholder="Invoice no., dealer code, name or ledger" autocomplete="off"></label>
+      </div>
+      <div class="table-wrap" id="tableWrap" hidden>
+        <table>
+          <thead><tr><th aria-label="Post"></th><th>Status</th><th>Invoice date</th><th>Invoice No.</th><th>Dealer code</th><th>Dealer name</th><th>Party ledger in Tally</th><th class="num">Taxable</th><th class="num">GST</th><th class="num">Round off</th><th class="num">Invoice total</th><th>Note</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="emptySales" class="empty-panel panel"><strong>No sales Excel yet</strong><span id="emptyText">Upload the co-dealer spare sales Excel. Its 16/RS invoices are read; each one's party is found by its dealer code.</span></div>
+    </div>
+
+    <div class="view" id="codesView" hidden>
+      <section class="panel">
+        <p class="eyebrow">Party ledgers</p>
+        <h3>Dealer codes in the file</h3>
+        <p class="hint">Each code gets its party ledger in this order: the ledger set here (kept in Settings › Dealer codes), else the one Tally ledger whose name carries the code (as "Party name (10001TST)"). Type a ledger to set it; clear the box to go back to finding it by itself.</p>
+        <div class="row left"><button id="codesMatch" type="button">Read ledgers from Tally</button><span id="codesInfo" class="hint"></span></div>
+        <div class="table-wrap codes-table"><table><thead><tr><th>Dealer code</th><th>Dealer name in the file</th><th class="num">Invoices</th><th>Party ledger in Tally</th><th>Found by</th></tr></thead><tbody id="codeRows"></tbody></table></div>
+      </section>
+    </div>
+
+    <div class="view" id="activityView" hidden>
+      <section class="panel">
+        <p class="eyebrow">Posted from this window</p>
+        <h3>Activity</h3>
+        <p class="hint">Every post to Tally, by the day it was made: what was tried, what went in, and what Tally refused and why. Newest first; the last 500 posts are kept.</p>
+        <div id="activityList" class="activity-list"></div>
+      </section>
+    </div>
+  </main>
+</div>
+<datalist id="ledgerList"></datalist>
+<datalist id="typeList"></datalist>
+
+<dialog id="postDialog" class="wide-dialog check-edge" aria-labelledby="postHead">
+  <form method="dialog">
+    <div class="dialog-head"><div><p class="eyebrow">Check before posting</p><h2 id="postHead">Post sales to Tally</h2></div><button class="icon close" value="cancel" type="submit" aria-label="Close">×</button></div>
+    <section id="postCards" class="fact-grid"></section>
+    <div id="postSkipped" class="notice" hidden></div>
+    <div class="table-wrap post-table"><table><thead><tr><th>Date</th><th>Invoice No.</th><th>Party ledger (Dr)</th><th>Credit lines</th><th>Voucher type · no.</th><th class="num">Amount</th></tr></thead><tbody id="postRows"></tbody></table></div>
+    <label class="check" id="backupRow"><input id="backupOk" type="checkbox"> <span>I have a backup of the Tally company (asked once on this computer).</span></label>
+    <p class="hint">Invoices go in one voucher at a time. An invoice Tally refuses is set aside with its reason, and the rest still go in. <span class="key">Esc</span> back</p>
+    <div id="postProgress" class="progress post-progress" hidden><div class="bar" role="progressbar" aria-label="Posting to Tally" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><span class="pcount"></span><span class="plabel" role="status" aria-live="polite"></span></div>
+    <p id="postError" class="message bad" role="alert"></p>
+    <div class="row"><span class="spacer"></span><button id="postBack" value="cancel" type="submit" class="secondary">Back</button><button id="postGo" type="button" class="primary">Post</button></div>
+  </form>
+</dialog>
+
+<dialog id="doneDialog" class="check-edge" aria-labelledby="doneHead">
+  <form method="dialog">
+    <div class="dialog-head"><div><p class="eyebrow">Posted to Tally</p><h2 id="doneHead">Posting finished</h2></div><button class="icon close" value="cancel" type="submit" aria-label="Close">×</button></div>
+    <div id="doneBody"></div>
+    <div class="row"><span class="spacer"></span><button id="doneOk" value="ok" type="submit" class="primary">OK</button></div>
+  </form>
+</dialog>
+
+<dialog id="settingsDialog" class="settings-dialog" aria-labelledby="setHead">
+  <form method="dialog" id="settingsForm">
+    <div class="dialog-head"><div><p class="eyebrow">Settings</p><h2 id="setHead">Settings</h2></div><button class="icon close" value="cancel" type="submit" aria-label="Close">×</button></div>
+    <div class="settings-body">
+      <nav class="set-nav" id="setNav" aria-label="Settings sections">
+        <button type="button" class="nav-button" data-panel="tally"><span class="nav-text">Tally</span></button>
+        <button type="button" class="nav-button" data-panel="look"><span class="nav-text">Colours</span></button>
+        <button type="button" class="nav-button" data-panel="voucher"><span class="nav-text">Voucher</span></button>
+        <button type="button" class="nav-button" data-panel="ledgers"><span class="nav-text">Ledgers</span></button>
+        <button type="button" class="nav-button" data-panel="columns"><span class="nav-text">Columns</span></button>
+        <button type="button" class="nav-button" data-panel="dealers"><span class="nav-text">Dealer codes</span></button>
+        <button type="button" class="nav-button" data-panel="people"><span class="nav-text">People</span></button>
+      </nav>
+      <div class="set-panels" id="setPanels">
+        <section class="set-panel" data-panel="tally">
+          <h3>Tally</h3>
+          <p class="hint">Tally Prime must be open with the company loaded, and F1 Help › Settings › Connectivity set to Both or Server.</p>
+          <div class="grid">
+            <label class="field">Tally computer<input id="host" autocomplete="off" placeholder="127.0.0.1"></label>
+            <label class="field">Port<input id="port" inputmode="numeric" autocomplete="off" placeholder="9007"></label>
+            <label class="field wide">Company to post into<input id="company" autocomplete="off" placeholder="Leave empty when only one company is open"></label>
+          </div>
+          <div class="row left"><button id="testTally" type="button">Test connection</button><button id="readMasters" type="button" class="secondary">Read ledgers from Tally</button><span id="tallyResult" class="hint"></span></div>
+        </section>
+        <section class="set-panel" data-panel="look" hidden>
+          <p class="eyebrow">This computer</p>
+          <h3>Colours</h3>
+          <p class="hint">Pick the colours for this app, as in Purchase Import. A choice shows at once, is kept on this computer (no need to press Save), and also colours the sign-in window. Every text stays readable on its background, also when the mouse is over it.</p>
+          <div id="paletteList" class="palette-list" role="radiogroup" aria-label="Colours"></div>
+          <h4>Light or dark</h4>
+          <div class="row left" id="modeRow">
+            <button id="modeDark" type="button" class="mode-pick" aria-pressed="true">Dark</button>
+            <button id="modeLight" type="button" class="mode-pick" aria-pressed="false">Light</button>
+            <span id="modeNote" class="hint inline"></span>
+          </div>
+          <div id="customBox" hidden>
+            <h4>Your own colours</h4>
+            <p class="hint">The background decides light or dark. The primary colour fills the main buttons, the open tab and the section you're on. The highlight colour marks rows the mouse is over, links, the search box and the next step. Text colours are chosen for you so they read on whatever you pick.</p>
+            <div class="custom-grid">
+              <label class="field">Background<span class="color-field"><input id="customBg" type="color"><code id="customBgHex"></code></span></label>
+              <label class="field">Primary (buttons)<span class="color-field"><input id="customPrimary" type="color"><code id="customPrimaryHex"></code></span></label>
+              <label class="field">Highlight<span class="color-field"><input id="customHighlight" type="color"><code id="customHighlightHex"></code></span></label>
+            </div>
+            <div class="row left"><button id="customReset" type="button" class="small">Start again from the suggested colours</button></div>
+          </div>
+          <div class="theme-preview" aria-label="Preview">
+            <div class="tp-bar"><span class="tp-title">Preview</span><button type="button" class="primary small" tabindex="-1">Post ticked sales…</button><button type="button" class="small" tabindex="-1">Check with Tally</button></div>
+            <table><thead><tr><th>Status</th><th>Invoice No.</th><th class="num">Invoice amount</th></tr></thead>
+              <tbody><tr><td><span class="pill ok">In Tally</span></td><td>16/RS/26000001</td><td class="num">1,180.00</td></tr><tr class="tp-picked"><td><span class="pill">Ready</span></td><td>16/RS/26000002</td><td class="num">2,360.00</td></tr><tr><td><span class="pill attn">To check</span></td><td>16/RS/26000003</td><td class="note bad">No party ledger for dealer code</td></tr></tbody></table>
+          </div>
+        </section>
+        <section class="set-panel" data-panel="voucher" hidden>
+          <h3>Voucher</h3>
+          <div class="grid">
+            <label class="field">Voucher type (a Sales type)<input id="voucherType" data-list="typeList" autocomplete="off" placeholder="Exactly as in Tally"></label>
+            <label class="field">Voucher number<select id="numbering"><option value="invoice">Use the invoice number (16/RS/…)</option><option value="tally">Let Tally number it</option></select></label>
+            <label class="field">Invoice numbers start with<input id="prefix" autocomplete="off" placeholder="16/RS"></label>
+            <label class="field">Company's GST state code<input id="homeState" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="32"></label>
+            <label class="field wide">Narration<input id="narration" autocomplete="off" placeholder="Counter Sales(Spare)"></label>
+            <p class="hint wide">Fields you can add: {invoice} {invoiceDate} {code} {dealer}. Parts between | are left out when their fields are empty. The voucher date is the invoice date.</p>
+            <label class="check wide"><input type="checkbox" id="sendPartyGst"> <span>Send each party's GSTIN, state and registration type with the invoice, from its ledger in Tally. The place of supply is the company's state.</span></label>
+          </div>
+        </section>
+        <section class="set-panel" data-panel="ledgers" hidden>
+          <h3>Ledgers</h3>
+          <p class="hint">The party (debit) is the co-dealer's ledger for its dealer code. The lines below are credited.</p>
+          <div class="grid">
+            <label class="field wide">Tax<select id="taxMode"><option value="file">As the file shows (IGST amount posts as IGST, CGST and SGST as they are; one GST column goes by the party ledger's state)</option><option value="local">CGST + SGST only</option><option value="igst">IGST only</option></select></label>
+            <label class="field">Sales ledger, within the state (CGST + SGST)<input id="salesLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="field">Sales ledger, other states (IGST)<input id="salesIgstLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="field">IGST ledger<input id="igstLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="field">CGST ledger<input id="cgstLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="field">SGST ledger<input id="sgstLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="field">Round off (up to 51 paise)<input id="roundLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="check wide"><input type="checkbox" id="roundTotal"> <span>When the file has no round-off or total column, round the invoice total to whole rupees (the difference goes to the round-off ledger)</span></label>
+          </div>
+          <p class="hint">Ledgers for one GST rate, when they differ from the ones above (leave a box empty to use the one above):</p>
+          <div class="parties-wrap"><table><thead><tr><th>Rate %</th><th>Sales, within the state</th><th>Sales, other states</th><th>CGST</th><th>SGST</th><th>IGST</th><th></th></tr></thead><tbody id="rateRows"></tbody></table></div>
+          <div class="row left"><button type="button" class="small" id="addRate">Add a rate</button></div>
+        </section>
+        <section class="set-panel" data-panel="columns" hidden>
+          <h3>Columns</h3>
+          <p class="hint">Each heading is found by its usual names (shown in grey). If your file calls one something else, type the file's heading here, exactly as it reads; then upload the file again. Set up for the DMS counter sale report: Party Code, Bill Number/ Ref Number, Bill Date, Part Amount less Discount Amount as the taxable value, the parts' CGS, SGS and IGS amounts, Round Off Amount and Net Bill Amount. A file with a Taxable column uses it in place of Part Amount. Rows with the same bill number are added up, and a Net Bill Amount repeated on every row is taken once. An invoice with a labour amount, labour GST or TCS waits To check, since only spare sales are posted here. GST Number, PAN and VIN columns are never read.</p>
+          <div class="parties-wrap columns-wrap"><table><thead><tr><th>What</th><th>Heading in your file</th><th>Usual names</th></tr></thead><tbody id="columnRows"></tbody></table></div>
+          <p class="hint" id="columnsSeen"></p>
+        </section>
+        <section class="set-panel" data-panel="dealers" hidden>
+          <h3>Dealer codes</h3>
+          <p class="hint">A party ledger set for a code. Codes with no row here are found by themselves (the Tally ledger whose name carries the code). Also set on the Dealer codes page.</p>
+          <div class="parties-wrap"><table><thead><tr><th>Dealer code</th><th>Tally ledger</th><th></th></tr></thead><tbody id="dealerRows"></tbody></table></div>
+          <div class="add-row"><label class="field">Dealer code<input id="newCode" autocomplete="off" maxlength="40"></label><label class="field wide">Tally ledger<input id="newLedger" data-list="ledgerList" autocomplete="off"></label><button id="addDealer" type="button">Add</button></div>
+        </section>
+        <section class="set-panel" data-panel="people" hidden>
+          <h3>Who can sign in</h3>
+          <p class="hint">Changes here are made at once (no need to press Save).</p>
+          <div class="parties-wrap"><table><thead><tr><th>Name</th><th></th></tr></thead><tbody id="people"></tbody></table></div>
+          <div class="add-row"><label class="field">Name<input id="newUser" autocomplete="off"></label><label class="field">Password<input id="newPass" type="password" autocomplete="new-password"></label><label class="field">Password again<input id="newPass2" type="password" autocomplete="new-password"></label><button id="addUser" type="button">Add</button></div>
+          <p id="peopleMsg" class="message" role="status"></p>
+        </section>
+      </div>
+    </div>
+    <p id="settingsError" class="message bad" role="alert"></p>
+    <div class="row"><span class="spacer"></span><button value="cancel" type="submit" class="secondary">Back</button><button id="saveSettings" type="button" class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="renderer.js"></script>
+</body>
+</html>

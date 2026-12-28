@@ -1,0 +1,8 @@
+/* Sales Import: Purchase Import's style.css and purchase.css, and these few pieces. Tokens only. */
+.left-out { margin: 0 0 12px; }
+.left-out > summary { cursor: pointer; font-size: 13px; color: var(--t-text); }
+.left-out .table-wrap, .codes-table { height: auto; max-height: 420px; min-height: 0; }
+.codes-table { margin-top: 12px; }
+.columns-wrap { max-height: 520px; }
+td .usual { color: var(--t-muted); font-size: 12px; white-space: normal; }
+#rows td.code { font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
