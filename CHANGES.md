@@ -1,3 +1,13 @@
+# 0.1.5 — Check with Tally reads only what it needs, and says how long each step took (28 Dec 2026)
+- Faster (karty, 28 Dec 2026: a check still took 1 to 2 minutes, the Dealer codes page stayed on "Reading"): every check read every ledger of the company, then every ledger again for the GST details, then the voucher types and cost centres. Now:
+  - When every dealer code of the file has a ledger set or saved, Tally is asked only for the ledgers in use, by name (the parties and Settings' sales, tax and round-off ledgers). If one of them is renamed or gone, the whole list is read and the code is found again.
+  - The whole ledger list is read only when a code has no ledger yet, or by Read ledgers from Tally; it is kept in memory for 10 minutes (the ledgers it gives are still asked for by name, to see they are there).
+  - The GST details are read for the party ledgers in use only, and kept in memory for 30 minutes. Read ledgers from Tally on the Dealer codes page no longer reads them at all (that was the long "Reading").
+  - Voucher types and cost centres are kept in memory for 30 minutes.
+  - Nothing about a party is written to disk.
+- Times: after a check, a preview and a post the message says how long Tally took for each step (as "Took 4.2 s: invoice numbers 1.1 s, ledgers in use 0.4 s"); the check keeps them, and each post on the Activity page shows its seconds. Read ledgers from Tally shows how long it took.
+- A long message wraps instead of running over the line below it.
+
 # 0.1.4 — dealer ledgers found again (28 Dec 2026)
 - Fixed (karty, 28 Dec 2026: no ledgers were found in 0.1.3): 0.1.3 read the ledger list together with the party ledgers' GST details, most likely, their Tally could not give those GST fields and so sent no ledgers at all, and no dealer code found its ledger. The ledger list is its own plain read again, as in 0.1.2, and the GST details are read after it; when Tally can't give them, the check goes on without them, as in 0.1.2.
 - When Tally sends no ledgers at all, the check stops with a plain message, instead of showing every dealer code as not found.

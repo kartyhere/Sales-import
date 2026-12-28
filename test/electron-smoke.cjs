@@ -34,7 +34,7 @@ async function run() {
   wc.reload(); await wait(400); await until("document.readyState === 'complete' && !document.body.classList.contains('booting')");
   assert.equal(await js("document.getElementById('whoName').textContent"), process.env.LOGIN_TEST_USER || 'TEST USER');
   await click('openFile'); await until("/4 invoices read, period 01\\/12\\/2026 to 02\\/12\\/2026, 2 rows not 16\\/RS left out/.test(document.getElementById('message').textContent)");
-  await click('check'); await until("/^Checked\\. 2 ready to post, 1 already in Tally, 1 to check/.test(document.getElementById('message').textContent)"); assert.equal(await js("document.getElementById('periodText').textContent"), '01/12/2026 to 02/12/2026'); await shot('1-checked');
+  await click('check'); await until("/^Checked\\. 2 ready to post, 1 already in Tally, 1 to check.* Took /.test(document.getElementById('message').textContent)"); assert.equal(await js("document.getElementById('periodText').textContent"), '01/12/2026 to 02/12/2026'); await shot('1-checked');
   // 0.1.3, scrolling (karty, 28 Dec 2026): the wheel over the top bar, the space beside the table or the table itself
   // scrolls the page; over the table, down first brings the whole table into view.
   const wheel = async (sel, dy, at = 'center') => {

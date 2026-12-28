@@ -220,9 +220,12 @@
       await load();
     } catch (e) { say(e.message, 'bad'); } finally { busy(false); render(); }
   });
+  // How long Tally took, by step (0.1.5), as "Took 4.2 s: invoice numbers 1.1 s, ledgers in use 0.4 s".
+  const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+  const tookText = (t) => (t && t.steps ? ` Took ${secs(t.ms)}${t.steps.length ? `: ${t.steps.slice(0, 4).map((x) => `${x.step} ${secs(x.ms)}${x.requests > 1 ? ` (${x.requests} requests)` : ''}`).join(', ')}` : ''}.` : '');
   $('check').addEventListener('click', async () => {
     busy(true); say('Checking with Tally…');
-    try { state.view = await api.check(); const ready = new Set(state.view.rows.filter(tickable).map((r) => r.key)); state.ticks = ready; say(`Checked. ${state.view.summary.ready.count} ready to post, ${state.view.summary.inTally.count} already in Tally, ${state.view.summary.toCheck.count} to check.${state.view.savedCodes ? ` Saved the ledger found for ${state.view.savedCodes} dealer code${state.view.savedCodes === 1 ? '' : 's'}.` : ''}`, 'ok'); if (state.view.savedCodes) state.settings = await api.getSettings(); }
+    try { state.view = await api.check(); const ready = new Set(state.view.rows.filter(tickable).map((r) => r.key)); state.ticks = ready; say(`Checked. ${state.view.summary.ready.count} ready to post, ${state.view.summary.inTally.count} already in Tally, ${state.view.summary.toCheck.count} to check.${state.view.savedCodes ? ` Saved the ledger found for ${state.view.savedCodes} dealer code${state.view.savedCodes === 1 ? '' : 's'}.` : ''}${tookText(state.view.timing)}`, 'ok'); if (state.view.savedCodes) state.settings = await api.getSettings(); }
     catch (e) { say(e.message, 'bad'); } finally { $('progress').hidden = true; busy(false); render(); }
   });
   $('saveExcel').addEventListener('click', async () => { try { const r = await api.excel(); if (r) toast(`Saved ${r.saved}.`); } catch (e) { toast(e.message, true); } });
@@ -243,7 +246,7 @@
     const keys = [...state.ticks];
     if (!keys.length) { toast('Tick the sales to post first.', true); return; }
     busy(true); say('Reading Tally for the preview…');
-    try { const p = await api.preview(keys); drawPlan(p); say(''); $('postDialog').showModal(); $('postGo').focus(); }
+    try { const p = await api.preview(keys); drawPlan(p); say(p.timing ? `Preview ready.${tookText(p.timing)}` : ''); $('postDialog').showModal(); $('postGo').focus(); }
     catch (e) { say(e.message, 'bad'); } finally { $('progress').hidden = true; busy(false); }
   });
   $('postGo').addEventListener('click', async () => {
@@ -256,16 +259,17 @@
       state.view = r.view;
       state.ticks = new Set(state.view.rows.filter(tickable).map((x) => x.key));
       render();
-      showDone(r.result);
+      showDone({ ...r.result, timing: r.timing });
     } catch (e) { $('postError').textContent = e.message; }
     finally { posting = false; $('postBack').disabled = false; $('postGo').disabled = !(state.plan && state.plan.rows.length); $('postProgress').hidden = true; }
   });
   function showDone(res) {
     const landed = res.landed ? res.landed.filter((l) => l.found).length : null;
     const fact = (label, value, cls = '') => `<div class="fact ${cls}"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
+    const took = res.timing ? `<p class="hint">${esc(tookText(res.timing).trim())}</p>` : '';
     $('doneBody').innerHTML = `<section class="fact-grid three">${fact('Posted', String(res.done.length), 'ok')}${fact('Refused by Tally', String(res.failed.length), res.failed.length ? 'bad' : '')}${fact('Seen in Tally after', landed === null ? 'Could not read back' : `${landed} of ${res.done.length}`)}</section>`
       + (res.failed.length ? `<p class="hint">Refused: ${res.failed.map((f) => `${esc(f.invoiceNo)} (${esc(f.why)})`).join('; ')}</p>` : '')
-      + (res.stopped ? `<p class="message bad">Stopped at ${esc(res.stopped.invoiceNo)}: ${esc(res.stopped.why)}${res.notTried.length ? ` ${res.notTried.length} not tried.` : ''}</p>` : '');
+      + (res.stopped ? `<p class="message bad">Stopped at ${esc(res.stopped.invoiceNo)}: ${esc(res.stopped.why)}${res.notTried.length ? ` ${res.notTried.length} not tried.` : ''}</p>` : '') + took;
     $('doneDialog').showModal(); $('doneOk').focus();
   }
 
@@ -277,14 +281,14 @@
     const unsaved = codes.filter((c) => c.from === 'tally').length;
     $('codesSave').hidden = !unsaved;
     $('codesSave').textContent = `Save ${unsaved} found ledger${unsaved === 1 ? '' : 's'}`;
-    $('codesInfo').textContent = codes.length ? `${codes.length} code${codes.length === 1 ? '' : 's'}${missing ? `, ${missing} without a ledger` : ', all with a ledger'}.${state.masters ? '' : ' Read the ledgers from Tally to find codes in ledger names.'}` : '';
+    $('codesInfo').textContent = codes.length ? `${codes.length} code${codes.length === 1 ? '' : 's'}${missing ? `, ${missing} without a ledger` : ', all with a ledger'}.${state.masters ? ` ${state.masters.ledgers.length} ledgers read from Tally${state.masters.ms ? ` in ${secs(state.masters.ms)}` : ''}.` : state.view && state.view.checkedAt ? '' : ' Check with Tally, or read the ledgers from Tally, to find codes in ledger names.'}` : '';
   }
   $('codesSave').addEventListener('click', async () => {
     try { const r = await api.saveFound(); state.settings = r.settings; await load(true); toast(r.saved ? 'Saved. Later imports use these ledgers straight away.' : 'Check with Tally first, then save the ledgers it finds.'); }
     catch (e) { toast(e.message, true); }
   });
   $('codeRows').addEventListener('change', async (e) => { if (e.target.dataset.code !== undefined) await setLedger(e.target.dataset.code, e.target.value); });
-  $('codesMatch').addEventListener('click', async () => { $('codesInfo').textContent = 'Reading…'; await loadMasters(false, true); await load(true); });
+  $('codesMatch').addEventListener('click', async () => { $('codesInfo').textContent = 'Reading every ledger from Tally…'; await loadMasters(false, true); await load(true); });
 
   // ---------- activity ----------
   const RESULT = { posted: ['Posted', 'ok'], refused: ['Refused', 'attn'], stopped: ['Stopped', 'attn'], notTried: ['Not tried', ''] };
@@ -300,7 +304,7 @@
     $('activityList').innerHTML = [...days].map(([d, posts]) => {
       const body = posts.map((p) => {
         const ok = p.bills.filter((b) => b.result === 'posted');
-        return `<article class="activity-post"><header><strong>${esc(new Date(p.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }))} · ${ok.length} of ${p.bills.length} posted · ₹ ${paise(ok.reduce((x, b) => x + b.amount, 0))}</strong><span class="hint">${p.by ? `by ${esc(p.by)}` : ''}${p.company ? ` · ${esc(p.company)}` : ''}</span></header>`
+        return `<article class="activity-post"><header><strong>${esc(new Date(p.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }))} · ${ok.length} of ${p.bills.length} posted · ₹ ${paise(ok.reduce((x, b) => x + b.amount, 0))}</strong><span class="hint">${p.by ? `by ${esc(p.by)}` : ''}${p.company ? ` · ${esc(p.company)}` : ''}${p.seconds ? ` · ${esc(p.seconds)} s` : ''}</span></header>`
           + (p.stopped ? `<p class="issue"><strong>Stopped:</strong> ${esc(p.stopped)}</p>` : '')
           + `<div class="table-wrap activity-table"><table><thead><tr><th>Invoice date</th><th>Invoice No.</th><th>Dealer code</th><th>Party ledger</th><th class="num">Amount</th><th>Result</th><th>Reason</th></tr></thead><tbody>`
           + p.bills.map((b) => { const [label, cls] = RESULT[b.result] || [b.result, '']; return `<tr><td>${esc(dmy(b.date))}</td><td>${esc(b.invoiceNo)}</td><td class="code">${esc(b.code)}</td><td>${esc(b.party || '–')}</td><td class="num">${paise(b.amount)}</td><td><span class="pill ${cls}">${esc(label)}</span></td><td class="note${b.why ? ' bad' : ''}">${esc(b.why || '')}</td></tr>`; }).join('')

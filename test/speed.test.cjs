@@ -59,11 +59,15 @@ test('first check proves the quick reads; later checks and posts ask Tally for t
     fake.voucher({ date: '2026-12-01', type: 'Purchase', number: 'P-1', party: 'Test Codealer One (10001TST)', amount: 500 })];
   const { call, dir } = await setUp(t, fake);
   const check = asked(fake, () => call('import:check'));
-  // First check: ledgers, their GST details, each date in full, the date's sales and the numbers to prove the quick reads.
+  // First check: no dealer code saved yet, so the whole ledger list; the GST details of the three parties only; each date
+  // in full, the date's sales and the numbers to prove the quick reads.
+  fake.state.namedAsked = [];
   let { r: v, ids } = await check();
+  assert.deepEqual(fake.state.namedAsked.sort(), ['TEST CODEALER ONE (10001TST)', 'TEST CODEALER THREE (30003TST)', 'TEST CODEALER TWO (20002TST)']);
+  assert.ok(v.timing && v.timing.steps.some((x) => x.step === 'all ledgers' && x.requests === 1), JSON.stringify(v.timing));
   assert.deepEqual(status(v), { '16/RS/26000001': 'inTally', '16/RS/26000002': 'ready', '16/RS/26000003': 'ready', '16/RS/26000004': 'ready' });
   // (the second date already by the quick read, proven on the first)
-  assert.deepEqual(ids, ['PICompanyList', 'PILedgerList', 'PIPartyGst', 'PIVoucherTypes', 'PICostCentres', 'PIDayVouchers', 'SIDaySales', 'SIDaySales', 'SISalesByNumber']);
+  assert.deepEqual(ids, ['PICompanyList', 'PIVoucherTypes', 'PICostCentres', 'PILedgerList', 'SINamedGst', 'PIDayVouchers', 'SIDaySales', 'SIDaySales', 'SISalesByNumber']);
   const proven = JSON.parse(fs.readFileSync(path.join(dir, 'quick.json'), 'utf8'));
   assert.deepEqual(Object.keys(proven).sort(), ['TEST MOTORS 2026-27', 'TEST MOTORS 2026-27|number']);
   assert.ok(!JSON.stringify(proven).includes('ZZZ'), 'no GSTIN is kept');
@@ -72,22 +76,24 @@ test('first check proves the quick reads; later checks and posts ask Tally for t
   assert.deepEqual(s.dealers.map((d) => [d.code, d.from]), [['10001TST', 'found'], ['20002TST', 'found'], ['30003TST', 'found']]);
   assert.equal(v.savedCodes, 3);
   assert.ok(v.codes.every((c) => c.from === 'saved'));
-  // Second check: one request for all four invoice numbers, no date reads.
+  // Second check: every code has a saved ledger, so only the ledgers in use by name; voucher types and GST details from
+  // memory; one request for all four invoice numbers, no date reads.
   ({ r: v, ids } = await check());
-  assert.deepEqual(ids, ['PICompanyList', 'PILedgerList', 'PIPartyGst', 'PIVoucherTypes', 'PICostCentres', 'SISalesByNumber']);
+  assert.deepEqual(ids, ['PICompanyList', 'SINamedLedgers', 'SISalesByNumber']);
   assert.equal(status(v)['16/RS/26000001'], 'inTally'); assert.equal(v.savedCodes, 0);
   // Post one invoice: preview and post look up that invoice's number only; the ledger list read for the preview is used again.
   const key = v.rows.find((r) => r.invoice.invoiceNo === '16/RS/26000003').key;
   const prev = asked(fake, () => call('post:preview', [key]));
   const { r: p, ids: pIds } = await prev();
-  assert.deepEqual(pIds, ['SISalesByNumber']);
+  assert.deepEqual(pIds, ['PICompanyList', 'SINamedLedgers', 'SISalesByNumber']);
   assert.equal(p.rows.length, 1);
   fake.state.asked = [];
   const res = await call('post:run', [key], p.expect);
   const postIds = fake.state.asked.slice();
   assert.equal(res.result.done.length, 1); assert.ok(res.result.landed[0].found);
   assert.equal(postIds.filter((x) => x === 'SISalesByNumber').length, 2, postIds.join(','));
-  assert.ok(!postIds.includes('PIDayVouchers') && !postIds.includes('PILedgerList'), postIds.join(','));
+  assert.deepEqual(postIds, ['PICompanyList', 'SINamedLedgers', 'SISalesByNumber', 'SISalesByNumber']);
+  assert.ok(typeof res.timing.ms === 'number');
   assert.equal(status(res.view)['16/RS/26000003'], 'inTally');
   // The same invoice number on another date is found too, and never posted twice.
   fake.state.vouchers['2026-12-20'] = [fake.voucher({ date: '2026-12-20', type: 'Spare Sales', number: '16/RS/26000002', party: 'Test Codealer One (10001TST)', amount: -590 })];
@@ -167,4 +173,30 @@ test('0.1.4: no ledgers from Tally stops the check with a plain message, instead
   const fake = createFake({ types: TYPES, ledgers: [] });
   const { call } = await setUp(t, fake);
   await assert.rejects(call('import:check'), /Tally sent no ledgers/);
+});
+
+test('0.1.5: a saved ledger gone from Tally, or a Tally that refuses the read by name, falls back to the whole list', async (t) => {
+  const fake = createFake({ types: TYPES, ledgers: LEDGERS.map((l) => ({ ...l })) });
+  const { call } = await setUp(t, fake);
+  const check = asked(fake, () => call('import:check'));
+  await check();
+  // The co-dealer's ledger is renamed in Tally: the read by name misses it, so the whole list is read and the code found again.
+  fake.state.ledgers[1].name = 'Test Codealer Two Renamed (20002TST)';
+  let { r: v, ids } = await check();
+  assert.ok(ids.includes('SINamedLedgers') && ids.includes('PILedgerList'), ids.join(','));
+  assert.equal(v.codes.find((c) => c.code === '20002TST').ledger, 'Test Codealer Two Renamed (20002TST)');
+  assert.equal((await call('settings:get')).dealers.find((d) => d.code === '20002TST').ledger, 'Test Codealer Two Renamed (20002TST)');
+  // A Tally that can't answer the read by name: the whole list (from memory, under 10 minutes) and the same result.
+  fake.state.noNamed = true;
+  ({ r: v, ids } = await check());
+  assert.equal(status(v)['16/RS/26000003'], 'ready');
+  assert.ok(v.codes.every((c) => c.ledger), JSON.stringify(v.codes));
+  // A brand-new ledger: a code found in no cached ledger makes the list be read again from Tally.
+  fake.state.noNamed = false;
+  await call('settings:save', { dealers: [] });
+  fake.state.ledgers.push({ name: 'Test Codealer Three New (30003TST)', group: 'Sundry Debtors', billWise: true });
+  fake.state.ledgers.splice(2, 1);
+  ({ r: v, ids } = await check());
+  assert.equal(ids.filter((x) => x === 'PILedgerList').length, 1, ids.join(','));
+  assert.equal(v.codes.find((c) => c.code === '30003TST').ledger, 'Test Codealer Three New (30003TST)');
 });

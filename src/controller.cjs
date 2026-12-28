@@ -41,19 +41,112 @@ handle('app:info', () => ({ version: require('../package.json').version, fields:
 handle('settings:get', () => loadSettings());
 handle('settings:save', (input) => { if (postingNow) throw new Error('Wait until posting has finished.'); return saveSettings(input); });
 handle('tally:test', async (conn) => Tally.testConnection(saveSettings({ tally: conn }).tally));
-const MASTERS_MS = 3 * 60 * 1000;
-let mastersCache = null;
+// ---------- what a check reads from Tally (0.1.5, karty 28 Dec 2026: a check still took 1 to 2 minutes) ----------
+// Each Tally request is timed, and the check says how long each kind took (shown after the check, kept with it).
+const STEP = { PICompanyList: 'company', PILedgerList: 'all ledgers', SINamedLedgers: 'ledgers in use', SINamedGst: 'party GST details', PIPartyGst: 'party GST details',
+  PIVoucherTypes: 'voucher types', PICostCentres: 'cost centres', PIDayVouchers: 'full date reads', 'Day Book': 'full date reads', SIDaySales: 'date sales', SISalesByNumber: 'invoice numbers' };
+function timer() {
+  const steps = []; const t0 = Date.now();
+  const tally = async (conn, xml, opts) => {
+    const id = (/<ID>([^<]+)<\/ID>/.exec(xml) || [])[1] || 'request'; const at = Date.now();
+    try { return await Tally.ask(conn, xml, opts); } finally { steps.push({ id, ms: Date.now() - at }); }
+  };
+  const summary = () => {
+    const by = new Map();
+    for (const x of steps) { const k = STEP[x.id] || x.id; const b = by.get(k) || { step: k, ms: 0, requests: 0 }; b.ms += x.ms; b.requests += 1; by.set(k, b); }
+    return { ms: Date.now() - t0, tallyMs: steps.reduce((a, x) => a + x.ms, 0), steps: [...by.values()].sort((a, b) => b.ms - a.ms) };
+  };
+  return { tally, summary };
+}
 const connKey = (x) => `${x.host}|${x.port}|${x.company}`;
-async function mastersFor(fresh) {
+// Voucher types and cost centres change rarely: read once per 30 minutes. The whole ledger list (needed only to find a
+// dealer code in ledger names, and for the suggestions under the boxes): once per 10 minutes, or when asked afresh.
+const TYPES_MS = 30 * 60 * 1000, LIST_MS = 10 * 60 * 1000, GST_MS = 30 * 60 * 1000;
+let typesCache = null, listCache = null, lastMasters = null;
+const gstCache = new Map(); // company|ledger key -> { at, gst } (memory only, never written to disk)
+async function pickConn(tally) {
   const s = loadSettings();
-  if (!fresh && mastersCache && mastersCache.conn === connKey(s.tally) && Date.now() - mastersCache.at < MASTERS_MS) return mastersCache.m;
-  const m = await Tally.readMasters(s.tally);
-  mastersCache = { at: Date.now(), conn: connKey(s.tally), m };
-  return m;
+  const company = await Tally.pickCompany(s.tally, { tally });
+  return { s, conn: { ...s.tally, company } };
+}
+async function typesOf(conn, fresh, tally) {
+  if (!fresh && typesCache && typesCache.conn === connKey(conn) && Date.now() - typesCache.at < TYPES_MS) return typesCache;
+  typesCache = { conn: connKey(conn), at: Date.now(), types: await Tally.readTypesFrom(conn, { tally }), costCentres: await Tally.readCostCentresFrom(conn, { tally }) };
+  return typesCache;
+}
+async function allLedgersOf(conn, fresh, tally) {
+  if (!fresh && listCache && listCache.conn === connKey(conn) && Date.now() - listCache.at < LIST_MS) return { ledgers: listCache.ledgers, cached: true };
+  const ledgers = await Tally.readAllLedgers(conn, { tally });
+  listCache = { conn: connKey(conn), at: Date.now(), ledgers };
+  return { ledgers, cached: false };
+}
+// The whole ledger list, for the suggestions and Read ledgers from Tally.
+async function mastersFor(fresh, tally = Tally.ask) {
+  const { conn } = await pickConn(tally);
+  const t = await typesOf(conn, fresh, tally);
+  const { ledgers } = await allLedgersOf(conn, fresh, tally);
+  return { company: conn.company, ledgers, types: t.types, costCentres: t.costCentres };
+}
+// The ledgers a check of these invoices needs: Settings' sales, tax and round-off ledgers and each dealer code's party.
+function ledgersNeeded(s, invoices) {
+  const names = [s.salesLedger, s.salesIgstLedger, s.cgstLedger, s.sgstLedger, s.igstLedger, s.roundLedger];
+  for (const r of s.rates || []) names.push(r.sales, r.salesIgst, r.cgst, r.sgst, r.igst);
+  const by = new Map((s.dealers || []).map((d) => [d.code, d.ledger]));
+  for (const i of invoices) if (by.has(i.code)) names.push(by.get(i.code));
+  return [...new Set(names.filter(Boolean))];
+}
+// Masters for a check or a post. When every dealer code of the invoices has a ledger set or saved, Tally is asked only for
+// the ledgers in use, by name; if any of them is not there, or a code has none, the whole list is read (cached for 10
+// minutes, read again when a code is still not found with the cached list). Then the GST details of the party ledgers
+// in use only (kept in memory for 30 minutes). Nothing about a party is written to disk.
+async function mastersForCheck(invoices, { fresh = false, tally }) {
+  const { s, conn } = await pickConn(tally);
+  const t = await typesOf(conn, fresh, tally);
+  const codes = [...new Set(invoices.map((i) => i.code))];
+  const set = new Set((s.dealers || []).map((d) => d.code));
+  let ledgers = null, partial = false, missed = false;
+  if (!fresh && invoices.length && codes.every((c) => c && set.has(c))) {
+    const names = ledgersNeeded(s, invoices);
+    try {
+      const got = await Tally.readLedgersNamed(conn, names, { tally });
+      const have = new Set(got.map((l) => Tally.ledgerKey(l.name)));
+      if (names.every((n) => have.has(Tally.ledgerKey(n)))) { ledgers = got; partial = true; } else missed = true; // a ledger renamed or gone: read the list afresh
+    } catch (e) { ledgers = null; }
+  }
+  if (!ledgers) {
+    let r = await allLedgersOf(conn, fresh || missed, tally);
+    const base = { company: conn.company, ledgers: r.ledgers, types: t.types, costCentres: t.costCentres };
+    if (r.cached && invoices.some((i) => !P.partyFor(s, i, base, []).ledger)) r = await allLedgersOf(conn, true, tally);
+    else if (r.cached) {
+      // The list came from memory: the ledgers it gives these invoices are asked for by name, to see they are still there.
+      const names = [...new Set([...ledgersNeeded(s, []), ...invoices.map((i) => P.partyFor(s, i, base, []).ledger)].filter(Boolean))];
+      try {
+        const have = new Set((await Tally.readLedgersNamed(conn, names, { tally })).map((l) => Tally.ledgerKey(l.name)));
+        if (!names.every((n) => have.has(Tally.ledgerKey(n)))) r = await allLedgersOf(conn, true, tally);
+      } catch (e) { /* Tally can't read by name: the list from memory, under 10 minutes old */ }
+    }
+    ledgers = r.ledgers;
+  }
+  const masters = { company: conn.company, ledgers, types: t.types, costCentres: t.costCentres, partial };
+  // The party ledgers' GST details: the ones in use only, from memory when read in the last 30 minutes.
+  const parties = [...new Set(invoices.map((i) => P.partyFor(s, i, masters, []).ledger).filter(Boolean))];
+  const gk = (n) => `${conn.company}|${Tally.ledgerKey(n)}`;
+  const want = parties.filter((n) => { const c = gstCache.get(gk(n)); return fresh || !c || Date.now() - c.at > GST_MS; });
+  let gstOk = true;
+  if (want.length) {
+    try { const got = await Tally.readPartyGstNamed(conn, want, { tally }); for (const n of want) gstCache.set(gk(n), { at: Date.now(), gst: got.get(Tally.ledgerKey(n)) || null }); }
+    catch (e) { gstOk = false; }
+  }
+  const partyGst = new Map();
+  for (const n of parties) { const c = gstCache.get(gk(n)); if (c && c.gst) partyGst.set(Tally.ledgerKey(n), c.gst); }
+  masters.partyGst = gstOk || partyGst.size ? partyGst : null;
+  lastMasters = masters;
+  return masters;
 }
 handle('tally:masters', async (fresh) => {
+  const at = Date.now();
   const m = await mastersFor(!!fresh);
-  return { company: m.company, ledgers: m.ledgers.map((l) => ({ name: l.name, group: l.group })), types: m.types.filter((x) => P.isSalesType(x.name, m.types)).map((x) => x.name), costCentres: m.costCentres || [] };
+  return { ms: Date.now() - at, company: m.company, ledgers: m.ledgers.map((l) => ({ name: l.name, group: l.group })), types: m.types.filter((x) => P.isSalesType(x.name, m.types)).map((x) => x.name), costCentres: m.costCentres || [] };
 });
 const seriesBook = () => [];
 handle('dealer:set', (code, ledger) => { const s = loadSettings(); return saveSettings(S.setDealer(s, String(code || ''), String(ledger || ''))); });
@@ -87,17 +180,19 @@ handle('failed:dismiss', (k) => { const st = data(); const f = st.failed(); dele
 // The dealer codes whose ledger was found by its name in Tally, kept with the check for when the app opens again.
 const codesFound = (check) => Object.fromEntries(check.rows.filter((r) => r.voucher.partyFrom === 'tally' && r.voucher.party).map((r) => [r.invoice.code, r.voucher.party]));
 const savedRows = (check) => check.rows.map((r) => ({ key: r.key, status: r.status, reason: r.reason, problems: r.problems, voucher: r.voucher }));
+// The lines' ledgers and amounts (the cost centre depends on Tally's ledger settings, read with each check and post).
+const sameLines = (lines) => JSON.stringify((lines || []).map((l) => [l.ledger, l.paise]));
 function importView() {
   const s = loadSettings(), st = data();
   const f = st.file(), posted = st.posted(), last = st.lastCheck();
-  const base = P.checkBills({ invoices: f.invoices, settings: s, posted, book: seriesBook(), masters: mastersCache && mastersCache.m, partyGst: knownPartyGst(), known: last && last.codes });
+  const base = P.checkBills({ invoices: f.invoices, settings: s, posted, book: seriesBook(), masters: lastMasters, partyGst: knownPartyGst(), known: last && last.codes });
   const by = new Map(last && Array.isArray(last.rows) ? last.rows.map((r) => [r.key, r]) : []);
   for (const r of base.rows) {
     const l = by.get(r.key);
     if (posted[r.key] && (!l || l.status !== 'inTally')) { r.status = 'posted'; r.reason = `Posted by this app${posted[r.key].by ? ` (${posted[r.key].by})` : ''}. Check with Tally again to see it there.`; continue; }
     if (!l) { if (r.status === 'ready') { r.status = 'unchecked'; r.reason = 'Check with Tally first.'; } continue; }
     // The party ledger or a ledger setting changed since the check: the old result no longer holds.
-    if (l.status !== 'inTally' && l.voucher && (l.voucher.party !== r.voucher.party || l.voucher.total !== r.voucher.total || l.voucher.voucherType !== r.voucher.voucherType || JSON.stringify(l.voucher.lines) !== JSON.stringify(r.voucher.lines))) { r.status = 'unchecked'; r.reason = 'Changed since the last check (party ledger or Settings). Check with Tally again (Post checks too).'; continue; }
+    if (l.status !== 'inTally' && l.voucher && (l.voucher.party !== r.voucher.party || l.voucher.total !== r.voucher.total || l.voucher.voucherType !== r.voucher.voucherType || sameLines(l.voucher.lines) !== sameLines(r.voucher.lines))) { r.status = 'unchecked'; r.reason = 'Changed since the last check (party ledger or Settings). Check with Tally again (Post checks too).'; continue; }
     r.status = l.status; r.reason = l.reason; r.problems = l.problems; r.voucher = { ...r.voucher, billWise: l.voucher ? l.voucher.billWise : r.voucher.billWise };
   }
   const keys = new Set(base.rows.map((r) => r.key));
@@ -111,7 +206,7 @@ function importView() {
 handle('import:get', () => importView());
 // The party ledgers' GST details (state, to tell CGST + SGST from IGST), read with the ledger list (0.1.3: one read
 // where there were two) and kept in memory only, so the page shows the same vouchers as the check until the app closes.
-const knownPartyGst = () => (mastersCache && mastersCache.m.partyGst) || null;
+const knownPartyGst = () => (lastMasters && lastMasters.partyGst) || null;
 // The companies whose quick read of sales matched the full read on this computer, with the day it last did (0.1.3).
 // Only the company name and a date are kept. After a week without a match the full read proves it again.
 const QUICK_DAYS = 7;
@@ -129,17 +224,19 @@ function noteQuick(company, quick, kind = 'sales') {
   else return;
   fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(quickFile(), JSON.stringify(all));
 }
-async function freshCheck(keys, { fresh = true } = {}) {
+async function freshCheck(keys, { fresh = false } = {}) {
+  const clock = timer();
+  const tally = clock.tally;
   const st = data();
   const all = st.file().invoices;
   const want = keys ? new Set(keys) : null;
   // 0.1.3 (karty, 28 Dec 2026): only the invoices being checked or posted are looked up in Tally.
   const invoices = want ? all.filter((i) => want.has(i.key)) : all;
   const dates = P.datesOf(invoices);
-  progress('check', 0, dates.length + 1, 'Asking Tally for the company, ledgers and voucher types…');
-  const masters = await mastersFor(fresh);
+  progress('check', 0, dates.length + 1, 'Asking Tally for the company and the ledgers in use…');
+  const masters = await mastersForCheck(invoices, { fresh, tally });
   const s = loadSettings();
-  const { vouchersByDate, byNumber, quick, number } = await P.readTally(s, dates, { masters, invoices: invoices.filter((i) => i.invoiceDate),
+  const { vouchersByDate, byNumber, quick, number } = await P.readTally(s, dates, { tally, masters, invoices: invoices.filter((i) => i.invoiceDate),
     quickStart: quickProven(masters.company) ? 'proven' : '', numberStart: quickProven(masters.company, 'number') ? 'proven' : '',
     onDate: (i, n, d, q, how) => progress('check', i + 1, n + 1, how === 'number' ? `Looking up ${invoices.length} invoice number${invoices.length === 1 ? '' : 's'} in Tally…` : `Reading Tally's sales of ${P.dmy(d)} (${i + 1} of ${n})…`) });
   noteQuick(masters.company, quick); noteQuick(masters.company, number, 'number');
@@ -147,7 +244,7 @@ async function freshCheck(keys, { fresh = true } = {}) {
   // Invoices not looked up (not asked for) are checked too, but stay as they were (Not checked) in the plan.
   const check = P.checkBills({ invoices: all, settings: s, vouchersByDate, byNumber, masters, posted: st.posted(), book: seriesBook(), partyGst });
   if (want) for (const r of check.rows) if (!want.has(r.key) && r.status !== 'toCheck') { r.status = 'unchecked'; r.reason = 'Check with Tally first.'; }
-  return { check, masters, partyGst, quick, number };
+  return { check, masters, partyGst, quick, number, clock };
 }
 // 0.1.3 (karty, 28 Dec 2026): the ledgers found in Tally by dealer code are saved in Settings › Dealer codes, so later
 // imports use them straight away (Settings › Dealer codes, "Save the ledger found..."; on by default).
@@ -162,11 +259,12 @@ function keepFound(check, force = false) {
 }
 handle('import:check', async () => {
   if (!data().file().invoices.length) throw new Error('Upload the sales Excel first.');
-  const { check, masters } = await freshCheck(null);
-  data().saveCheck({ company: masters.company, rows: savedRows(check), codes: codesFound(check) });
+  const { check, masters, clock } = await freshCheck(null);
+  const timing = clock.summary();
+  data().saveCheck({ company: masters.company, rows: savedRows(check), codes: codesFound(check), timing });
   const savedCodes = keepFound(check);
   progress('check', 1, 1, 'Done.');
-  return { ...importView(), savedCodes };
+  return { ...importView(), savedCodes, timing };
 });
 
 // ---------- posting ----------
@@ -178,26 +276,25 @@ const planView = (plan, company) => ({
 });
 async function salesPlan(keys, fresh) {
   const list = Array.isArray(keys) ? keys.map(String).slice(0, 20000) : [];
-  const { check, masters, partyGst, quick, number } = await freshCheck(list, { fresh });
-  return { plan: P.planFrom(check, list), masters, partyGst, quick, number };
+  const { check, masters, partyGst, quick, number, clock } = await freshCheck(list, { fresh });
+  return { plan: P.planFrom(check, list), masters, partyGst, quick, number, clock };
 }
 handle('post:preview', async (keys) => {
-  const { plan, masters } = await salesPlan(keys, false);
+  const { plan, masters, clock } = await salesPlan(keys, false);
   progress('check', 1, 1, 'Done.');
-  return { ...planView(plan, masters.company), backupConfirmed: loadSettings().backupConfirmed };
+  return { ...planView(plan, masters.company), backupConfirmed: loadSettings().backupConfirmed, timing: clock.summary() };
 });
 handle('post:run', async (keys, expect) => {
   if (postingNow) throw new Error('Posting is already running.');
   postingNow = true;
   try {
-    // 0.1.3: the ledger list read for the preview (at most 3 minutes ago) is used again; Tally refuses a voucher whose
-    // ledger is gone. The sales already in Tally are always read afresh.
-    const { plan, masters, partyGst, quick, number } = await salesPlan(keys, false);
+    // The ledgers in use are read again by name (the whole list only when needed); the sales already in Tally always.
+    const { plan, masters, partyGst, quick, number, clock } = await salesPlan(keys, false);
     if (!expect || expect.company !== masters.company || expect.rows !== sigOf(plan)) return { moved: true, plan: planView(plan, masters.company) };
     if (!plan.rows.length) throw new Error('Nothing to post.');
     if (!loadSettings().backupConfirmed) saveSettings({ backupConfirmed: true });
     const st = data();
-    const result = await P.post(loadSettings(), masters.company, plan, { partyGst, quick: quick === 'proven' || quickProven(masters.company), numberMasters: number === 'proven' || quickProven(masters.company, 'number') ? masters : null,
+    const result = await P.post(loadSettings(), masters.company, plan, { tally: clock.tally, partyGst, quick: quick === 'proven' || quickProven(masters.company), numberMasters: number === 'proven' || quickProven(masters.company, 'number') ? masters : null,
       onProgress: (i, total, label) => progress('post', i, total, label),
       onPosted: (row, r) => st.markPosted(row.key, { day: row.voucher.date, by: currentUser(), invoiceNo: row.invoice.invoiceNo, amount: row.voucher.total, lastId: r.lastId }),
     });
@@ -218,10 +315,10 @@ handle('post:run', async (keys, expect) => {
     for (const f of result.failed) { const row = plan.rows.find((x) => x.key === f.key); fails[f.key] = { at: new Date().toISOString(), invoiceNo: f.invoiceNo, party: row ? row.voucher.party : '', amount: row ? row.voucher.total : 0, date: row ? row.voucher.date : '', why: String(f.why || '').slice(0, 500) }; }
     st.saveFailed(fails);
     const doneKeys = new Set(result.done.map((d) => d.key)), failKeys = new Map(result.failed.map((f) => [f.key, f.why]));
-    st.addLog({ at: new Date().toISOString(), by: currentUser(), company: masters.company, skipped: plan.skipped.length, stopped: result.stopped ? result.stopped.why : '',
+    st.addLog({ at: new Date().toISOString(), by: currentUser(), company: masters.company, skipped: plan.skipped.length, seconds: Math.round(clock.summary().ms / 100) / 10, stopped: result.stopped ? result.stopped.why : '',
       bills: plan.rows.map((r) => ({ invoiceNo: r.invoice.invoiceNo, code: r.invoice.code, party: r.voucher.party, date: r.voucher.date, amount: r.voucher.total,
         result: doneKeys.has(r.key) ? 'posted' : failKeys.has(r.key) ? 'refused' : result.stopped && result.stopped.key === r.key ? 'stopped' : 'notTried', why: failKeys.get(r.key) || (result.stopped && result.stopped.key === r.key ? result.stopped.why : '') || '' })) });
-    return { moved: false, result, view: importView() };
+    return { moved: false, result, view: importView(), timing: clock.summary() };
   } finally { postingNow = false; }
 });
 

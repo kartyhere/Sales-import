@@ -9,3 +9,5 @@ td .usual { color: var(--t-muted); font-size: 12px; white-space: normal; }
 
 /* 0.1.3: the post window scrolls as a whole when it is taller than the screen; the wheel goes on from its table. */
 #postDialog form { overflow-y: auto; overscroll-behavior: contain; }
+/* 0.1.5: a long message (the check's times) wraps onto more lines instead of running over the line below. */
+.view > .message, .view > .info { flex-shrink: 0; }

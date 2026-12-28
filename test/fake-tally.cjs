@@ -55,6 +55,16 @@ function createFake({ company = 'TEST MOTORS 2026-27', ledgers, types, vouchers 
     (state.asked ||= []).push(id);
     if (id === 'PICompanyList') return `<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME="${x(state.company)}"/></COLLECTION></DATA></BODY></ENVELOPE>`;
     if (id === 'PILedgerList') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.ledgers.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT><ISBILLWISEON>${l.billWise ? 'Yes' : 'No'}</ISBILLWISEON><ISCOSTCENTRESON>${l.costCentres ? 'Yes' : 'No'}</ISCOSTCENTRESON></LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+    if (id === 'SINamedLedgers' || id === 'SINamedGst') {
+      if (state.noNamed) return '<ENVELOPE><HEADER><STATUS>0</STATUS></HEADER><BODY><DATA>Unknown request</DATA></BODY></ENVELOPE>';
+      if (id === 'SINamedGst' && state.gstFails) return '<ENVELOPE><HEADER><STATUS>0</STATUS></HEADER><BODY><DATA>Could not fetch the fields</DATA></BODY></ENVELOPE>';
+      const un = (v) => v.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      const want = new Set([...xml.matchAll(/\$Name = "([^"]*)"/g)].map((m) => un(m[1]).toUpperCase()));
+      (state.namedAsked ||= []).push(...want);
+      const list = state.ledgers.filter((l) => want.has(l.name.toUpperCase()));
+      if (id === 'SINamedLedgers') return `<ENVELOPE><BODY><DATA><COLLECTION>${list.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT><ISBILLWISEON>${l.billWise ? 'Yes' : 'No'}</ISBILLWISEON><ISCOSTCENTRESON>${l.costCentres ? 'Yes' : 'No'}</ISCOSTCENTRESON></LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+      return `<ENVELOPE><BODY><DATA><COLLECTION>${list.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT>${l.gstin ? `<LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><GSTIN>${x(l.gstin)}</GSTIN></LEDGSTREGDETAILS.LIST>` : ''}${l.state ? `<LEDMAILINGDETAILS.LIST><STATE>${x(l.state)}</STATE></LEDMAILINGDETAILS.LIST>` : ''}</LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+    }
     if (id === 'PIPartyGst' && state.gstFails) return '<ENVELOPE><HEADER><STATUS>0</STATUS></HEADER><BODY><DATA>Could not fetch the fields</DATA></BODY></ENVELOPE>';
     if (id === 'PIPartyGst') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.ledgers.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT>${l.gstin ? `<LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><GSTIN>${x(l.gstin)}</GSTIN></LEDGSTREGDETAILS.LIST>` : ''}${l.state ? `<LEDMAILINGDETAILS.LIST><STATE>${x(l.state)}</STATE></LEDMAILINGDETAILS.LIST>` : ''}</LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
     if (id === 'PICostCentres') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.costCentres.map((c) => `<COSTCENTRE NAME="${x(c)}"><CATEGORY>Primary Cost Category</CATEGORY></COSTCENTRE>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;

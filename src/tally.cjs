@@ -97,6 +97,23 @@ function collectionRequest(id, type, fetch, company) {
 }
 const companiesRequest = () => collectionRequest('PICompanyList', 'Company', 'Name', '');
 const ledgersRequest = (company) => collectionRequest('PILedgerList', 'Ledger', 'Name,Parent,IsBillWiseOn,IsCostCentresOn', company);
+// 0.1.5 (karty, 28 Dec 2026: a check still took 1 to 2 minutes): only the ledgers a check needs, by name, a few names per
+// request, in place of every ledger of the company; and the GST details of the party ledgers in use only. Names with a
+// double quote can't be asked for this way (null: the caller reads the whole list).
+function namedRequest(id, names, fetch, company) {
+  if (!names.length || names.some((n) => /["\r\n]/.test(n) || !n.trim() || n.length > 200)) return null;
+  const any = names.map((n) => `$Name = "${xmlEscape(n)}"`).join(' OR ');
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>`
+    + `<BODY><DESC>${staticVars('', company)}<TDL><TDLMESSAGE>`
+    + `<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>Ledger</TYPE><FETCH>${fetch}</FETCH><FILTER>SINames</FILTER></COLLECTION>`
+    + `<SYSTEM TYPE="Formulae" NAME="SINames">${any}</SYSTEM>`
+    + `</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+}
+const LEDGER_FETCH = 'Name,Parent,IsBillWiseOn,IsCostCentresOn';
+const GST_FETCH = 'Name,Parent,PartyGSTIN,GSTRegistrationType,LedStateName,StateName,'
+  + 'LedGSTRegDetails.GSTIN,LedGSTRegDetails.GSTRegistrationType,LedGSTRegDetails.State,LedGSTRegDetails.ApplicableFrom,LedMailingDetails.State';
+const namedLedgersRequest = (names, company) => namedRequest('SINamedLedgers', names, LEDGER_FETCH, company);
+const namedGstRequest = (names, company) => namedRequest('SINamedGst', names, GST_FETCH, company);
 // 1.0.237: the GST details of the party ledgers (GSTIN, registration type, state), read when posting or fixing bills.
 // Old and new TallyPrime keep them in different places; both are asked for. Kept in memory for that run only.
 const partyGstRequest = (company) => collectionRequest('PIPartyGst', 'Ledger', 'Name,Parent,PartyGSTIN,GSTRegistrationType,LedStateName,StateName,'
@@ -353,6 +370,37 @@ async function fetchSalesByNumber(settings, numbers, from, to, { tally = ask } =
   }
   return out;
 }
+// The ledgers with these names (0.1.5), NAMES_BATCH names per request. Throws when a name can't be asked for this way.
+const NAMES_BATCH = 40;
+async function namedRead(settings, names, make, read, { tally = ask } = {}) {
+  const s = connection(settings);
+  const list = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))];
+  const out = [];
+  for (let i = 0; i < list.length; i += NAMES_BATCH) {
+    const xml = make(list.slice(i, i + NAMES_BATCH), s.company);
+    if (!xml) throw new Error('A ledger name has characters the read by name cannot ask for.');
+    out.push(await tally(s, xml));
+  }
+  return out.map(read);
+}
+async function readLedgersNamed(settings, names, opts) {
+  const seen = new Map();
+  for (const list of await namedRead(settings, names, namedLedgersRequest, readLedgers, opts)) for (const l of list) seen.set(ledgerKey(l.name), l);
+  return [...seen.values()];
+}
+async function readPartyGstNamed(settings, names, opts) {
+  const out = new Map();
+  for (const m of await namedRead(settings, names, namedGstRequest, readPartyGst, opts)) for (const [k, v] of m) out.set(k, v);
+  return out;
+}
+const readTypesFrom = async (settings, { tally = ask } = {}) => { const s = connection(settings); return readVoucherTypes(await tally(s, voucherTypesRequest(s.company))); };
+async function readCostCentresFrom(settings, { tally = ask } = {}) { const s = connection(settings); try { return readCostCentres(await tally(s, costCentresRequest(s.company))); } catch (e) { return null; } }
+async function readAllLedgers(settings, { tally = ask } = {}) {
+  const s = connection(settings);
+  const ledgers = readLedgers(await tally(s, ledgersRequest(s.company)));
+  if (!ledgers.length) throw new Error(`Tally sent no ledgers for ${s.company}. Nothing was checked or posted. Check that the company is open in Tally, then try again.`);
+  return ledgers;
+}
 // A voucher type made under a kind (Purchase or Journal), as Tally's own lists put it.
 function isKindType(name, types, kind) {
   const by = new Map((types || []).map((t) => [ledgerKey(t.name), t]));
@@ -402,4 +450,5 @@ module.exports = {
   assertReadOnly, assertCreateVouchersOnly, assertAlterOneVoucher, send, ask, postXml, alterXml, readImportResponse, partyGstRequest, readPartyGst, readPartyGstFrom,
   readCompanies, readLedgers, readVoucherTypes, readVouchers, isPurchaseType,
   testConnection, fetchDayVouchers, fetchDayQuick, fetchDaySales, fetchSalesByNumber, isKindType, pickCompany, readMasters,
+  namedLedgersRequest, namedGstRequest, readLedgersNamed, readPartyGstNamed, readTypesFrom, readCostCentresFrom, readAllLedgers,
 };
