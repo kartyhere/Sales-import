@@ -119,15 +119,9 @@ function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, know
   if (inv.labour) problems.push(`The invoice has a labour amount or labour GST (${rupees(Tally.paise(inv.labour))}). Only spare sales are posted from here.`);
   if (inv.tcs) problems.push(`The invoice has TCS (${rupees(Tally.paise(inv.tcs))}), which is not posted from here.`);
 
-  // Which tax: the file's own columns; with one GST column, the party ledger's state in Tally (CGST + SGST in the
-  // company's state, IGST outside it). A party in another state with CGST + SGST in the file waits To check.
-  const ps = partyGst && party.ledger ? partyState(partyGst.get(key(party.ledger))) : '';
+  // Which tax: the file's own columns (an IGST amount posts as IGST, CGST and SGST as they are), or Settings' choice.
+  // 0.1.6 (karty, 28 Dec 2026): the party ledger's GST details are not read from Tally, and not compared.
   const mode = s.taxMode;
-  if (mode === 'file' && ps) {
-    const want = ps === s.homeState ? 'local' : 'inter';
-    const wrong = inv.rates.filter((r) => (r.kind === 'local' || r.kind === 'inter') && r.kind !== want);
-    if (wrong.length) problems.push(`The party ledger's GST state is ${ps}, so the tax should be ${want === 'local' ? 'CGST + SGST' : 'IGST'}, but the file has ${want === 'local' ? 'IGST' : 'CGST + SGST'}.`);
-  }
   const lines = [];
   const add = (ledger, paise, what) => {
     if (!paise) return;
@@ -141,8 +135,8 @@ function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, know
     const tax = Tally.paise(r.cgst) + Tally.paise(r.sgst) + Tally.paise(r.igst) + Tally.paise(r.gstOne);
     let kind = mode === 'igst' ? 'inter' : mode === 'local' ? 'local' : r.kind;
     if (kind === 'unknown') {
-      kind = ps ? (ps === s.homeState ? 'local' : 'inter') : 'local';
-      taxNote = ps ? `One GST column in the file: posted as ${kind === 'local' ? 'CGST + SGST' : 'IGST'} by the party ledger's state.` : 'One GST column in the file: posted as CGST + SGST (the party ledger has no GST state in Tally).';
+      kind = 'local';
+      taxNote = 'One GST column in the file: posted as CGST + SGST (Settings › Ledgers, Tax: IGST only for sales to other states).';
     } else if (kind === 'none') kind = 'local';
     else if (kind !== r.kind) taxNote = kind === 'inter' ? 'Posted as IGST (Settings: IGST only).' : 'Posted as CGST + SGST (Settings: CGST + SGST only).';
     // A sale to another state (IGST) goes to its own sales ledger; one within the state to the other (karty, 28 Dec 2026).
@@ -356,9 +350,8 @@ async function post(settings, company, plan, { tally = Tally.ask, send = Tally.p
     const row = plan.rows[i];
     if (i) await wait(gap);
     onProgress(i, plan.rows.length, `${dmy(row.voucher.date)} · ${row.invoice.invoiceNo}`);
-    const gst = partyGst && s.sendPartyGst ? partyGstFor(partyGst.get(key(row.voucher.party)), s.homeState) : null;
     let r;
-    try { r = await send(conn, importEnvelope(gst ? { ...row.voucher, gst } : row.voucher, company)); }
+    try { r = await send(conn, importEnvelope(row.voucher, company)); }
     catch (e) { stopped = { key: row.key, invoiceNo: row.invoice.invoiceNo, why: e.message }; break; }
     if (r.created !== 1 || r.errors) {
       failed.push({ key: row.key, invoiceNo: row.invoice.invoiceNo, why: r.messages.join(' ') || `Tally created ${r.created} voucher(s) with ${r.errors} error(s).` });

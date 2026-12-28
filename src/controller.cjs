@@ -61,9 +61,8 @@ function timer() {
 const connKey = (x) => `${x.host}|${x.port}|${x.company}`;
 // Voucher types and cost centres change rarely: read once per 30 minutes. The whole ledger list (needed only to find a
 // dealer code in ledger names, and for the suggestions under the boxes): once per 10 minutes, or when asked afresh.
-const TYPES_MS = 30 * 60 * 1000, LIST_MS = 10 * 60 * 1000, GST_MS = 30 * 60 * 1000;
+const TYPES_MS = 30 * 60 * 1000, LIST_MS = 10 * 60 * 1000;
 let typesCache = null, listCache = null, lastMasters = null;
-const gstCache = new Map(); // company|ledger key -> { at, gst } (memory only, never written to disk)
 async function pickConn(tally) {
   const s = loadSettings();
   const company = await Tally.pickCompany(s.tally, { tally });
@@ -97,8 +96,7 @@ function ledgersNeeded(s, invoices) {
 }
 // Masters for a check or a post. When every dealer code of the invoices has a ledger set or saved, Tally is asked only for
 // the ledgers in use, by name; if any of them is not there, or a code has none, the whole list is read (cached for 10
-// minutes, read again when a code is still not found with the cached list). Then the GST details of the party ledgers
-// in use only (kept in memory for 30 minutes). Nothing about a party is written to disk.
+// minutes, read again when a code is still not found with the cached list).
 async function mastersForCheck(invoices, { fresh = false, tally }) {
   const { s, conn } = await pickConn(tally);
   const t = await typesOf(conn, fresh, tally);
@@ -128,18 +126,9 @@ async function mastersForCheck(invoices, { fresh = false, tally }) {
     ledgers = r.ledgers;
   }
   const masters = { company: conn.company, ledgers, types: t.types, costCentres: t.costCentres, partial };
-  // The party ledgers' GST details: the ones in use only, from memory when read in the last 30 minutes.
-  const parties = [...new Set(invoices.map((i) => P.partyFor(s, i, masters, []).ledger).filter(Boolean))];
-  const gk = (n) => `${conn.company}|${Tally.ledgerKey(n)}`;
-  const want = parties.filter((n) => { const c = gstCache.get(gk(n)); return fresh || !c || Date.now() - c.at > GST_MS; });
-  let gstOk = true;
-  if (want.length) {
-    try { const got = await Tally.readPartyGstNamed(conn, want, { tally }); for (const n of want) gstCache.set(gk(n), { at: Date.now(), gst: got.get(Tally.ledgerKey(n)) || null }); }
-    catch (e) { gstOk = false; }
-  }
-  const partyGst = new Map();
-  for (const n of parties) { const c = gstCache.get(gk(n)); if (c && c.gst) partyGst.set(Tally.ledgerKey(n), c.gst); }
-  masters.partyGst = gstOk || partyGst.size ? partyGst : null;
+  // 0.1.6 (karty, 28 Dec 2026): the party ledgers' GST details are not read. Tally takes them from the party ledger
+  // itself, and a sale entered by hand carries none on the voucher either.
+  masters.partyGst = null;
   lastMasters = masters;
   return masters;
 }
@@ -206,7 +195,7 @@ function importView() {
 handle('import:get', () => importView());
 // The party ledgers' GST details (state, to tell CGST + SGST from IGST), read with the ledger list (0.1.3: one read
 // where there were two) and kept in memory only, so the page shows the same vouchers as the check until the app closes.
-const knownPartyGst = () => (lastMasters && lastMasters.partyGst) || null;
+const knownPartyGst = () => null;
 // The companies whose quick read of sales matched the full read on this computer, with the day it last did (0.1.3).
 // Only the company name and a date are kept. After a week without a match the full read proves it again.
 const QUICK_DAYS = 7;

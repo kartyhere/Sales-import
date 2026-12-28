@@ -436,8 +436,7 @@ async function readMasters(settings, { tally = ask } = {}) {
   const s = { ...connection(settings), company };
   const ledgers = readLedgers(await tally(s, ledgersRequest(company)));
   if (!ledgers.length) throw new Error(`Tally sent no ledgers for ${company}. Nothing was checked or posted. Check that the company is open in Tally, then try again.`);
-  let partyGst = null;
-  try { partyGst = readPartyGst(await tally(s, partyGstRequest(company))); } catch (e) { partyGst = null; }
+  const partyGst = null; // 0.1.6: not read (karty)
   const types = readVoucherTypes(await tally(s, voucherTypesRequest(company)));
   let costCentres = null;
   try { costCentres = readCostCentres(await tally(s, costCentresRequest(company))); } catch (e) { costCentres = null; }

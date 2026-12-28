@@ -6,7 +6,7 @@ Co-dealer spare sales only (no Maruti, no accessories): invoice numbers starting
 - Reads pass `assertReadOnly` (Export only), ONE date per request; the one exception is the read of sales by invoice number (`SISalesByNumber`, only the vouchers carrying the given numbers, at most 400 days). It and the quick read of a date's sales are used only once proven against the full read (`readTally`, `quick.json`). The one write is a new voucher (`assertCreateVouchersOnly`, one per request). Never alter, delete or create masters.
 - Post only after the preview; a fresh check at Post must match it (`expect`), else nothing is posted.
 ## Privacy
-Never put real file values in code, tests, notes or commits: `test/fixtures.cjs` is made up. Party GSTINs are read from Tally for a check or post only, never stored.
+Never put real file values in code, tests, notes or commits: `test/fixtures.cjs` is made up. Party GSTINs are not read from Tally (0.1.6, karty); never store one.
 ## Map
 `sales.cjs` reads the file (headings by usual names or Settings › Columns) · `settings.cjs` · `plan.cjs` party by code, voucher, XML, duplicate check, post · `store.cjs` JSON files under userData · `controller.cjs` the handlers (no Electron) · `main.cjs` windows, sign-in, IPC · `renderer.js` page.
 ## Release

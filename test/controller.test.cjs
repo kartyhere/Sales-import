@@ -60,7 +60,7 @@ test('Sales Import: upload, check, dealer codes, preview and post', async (t) =>
   assert.ok(v.rows.every((x) => x.status === 'inTally'), JSON.stringify(st()));
   const sent = fake.state.posted.find((x) => x.includes('16/RS/26000003'));
   assert.match(sent, /<LEDGERNAME>Test Codealer Two \(20002TST\)<\/LEDGERNAME><ISDEEMEDPOSITIVE>Yes<\/ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes<\/ISPARTYLEDGER><AMOUNT>-2360\.00/);
-  assert.match(sent, /<NARRATION>Counter Sales\(Spare\)<\/NARRATION>/); assert.match(sent, /<STATENAME>Tamil Nadu<\/STATENAME>/);
+  assert.match(sent, /<NARRATION>Counter Sales\(Spare\)<\/NARRATION>/); assert.doesNotMatch(sent, /PARTYGSTIN|STATENAME/);
   await assert.rejects(call('post:run', keys, (await call('post:preview', keys)).expect), /Nothing to post/);
   assert.equal(fake.state.posted.length, 3);
   assert.equal((await call('log:get'))[0].bills.filter((b) => b.result === 'posted').length, 3);

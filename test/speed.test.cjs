@@ -59,15 +59,14 @@ test('first check proves the quick reads; later checks and posts ask Tally for t
     fake.voucher({ date: '2026-12-01', type: 'Purchase', number: 'P-1', party: 'Test Codealer One (10001TST)', amount: 500 })];
   const { call, dir } = await setUp(t, fake);
   const check = asked(fake, () => call('import:check'));
-  // First check: no dealer code saved yet, so the whole ledger list; the GST details of the three parties only; each date
-  // in full, the date's sales and the numbers to prove the quick reads.
-  fake.state.namedAsked = [];
+  // First check: no dealer code saved yet, so the whole ledger list; no GST details (0.1.6); each date in full, the date's
+  // sales and the numbers to prove the quick reads.
   let { r: v, ids } = await check();
-  assert.deepEqual(fake.state.namedAsked.sort(), ['TEST CODEALER ONE (10001TST)', 'TEST CODEALER THREE (30003TST)', 'TEST CODEALER TWO (20002TST)']);
   assert.ok(v.timing && v.timing.steps.some((x) => x.step === 'all ledgers' && x.requests === 1), JSON.stringify(v.timing));
   assert.deepEqual(status(v), { '16/RS/26000001': 'inTally', '16/RS/26000002': 'ready', '16/RS/26000003': 'ready', '16/RS/26000004': 'ready' });
   // (the second date already by the quick read, proven on the first)
-  assert.deepEqual(ids, ['PICompanyList', 'PIVoucherTypes', 'PICostCentres', 'PILedgerList', 'SINamedGst', 'PIDayVouchers', 'SIDaySales', 'SIDaySales', 'SISalesByNumber']);
+  assert.deepEqual(ids, ['PICompanyList', 'PIVoucherTypes', 'PICostCentres', 'PILedgerList', 'PIDayVouchers', 'SIDaySales', 'SIDaySales', 'SISalesByNumber']);
+  assert.ok(!ids.some((x) => /Gst/i.test(x)));
   const proven = JSON.parse(fs.readFileSync(path.join(dir, 'quick.json'), 'utf8'));
   assert.deepEqual(Object.keys(proven).sort(), ['TEST MOTORS 2026-27', 'TEST MOTORS 2026-27|number']);
   assert.ok(!JSON.stringify(proven).includes('ZZZ'), 'no GSTIN is kept');
@@ -160,7 +159,7 @@ test('the sales amount goes to the SPARE PARTS cost centre, as a sale entered by
   assert.doesNotMatch(P.voucherXml(P.buildVoucher(inv, s, { ...masters, ledgers: LEDGERS }).voucher), /CATEGORYALLOCATIONS/);
 });
 
-test("0.1.4: a Tally that can't give the GST details still gives its ledgers, and dealer codes are found", async (t) => {
+test("a Tally that can't give the GST details still gives its ledgers, and dealer codes are found", async (t) => {
   const fake = createFake({ types: TYPES, ledgers: LEDGERS });
   fake.state.gstFails = true;
   const { call } = await setUp(t, fake);

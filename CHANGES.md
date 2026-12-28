@@ -1,3 +1,7 @@
+# 0.1.6 — no party GST read (28 Dec 2026)
+- The party ledgers' GST details are no longer read from Tally (karty, 28 Dec 2026: only the ledger name and dealer code need to be right). A sale entered in Tally by hand carries no party GSTIN, state or place of supply on the voucher, and neither does one posted from here: Tally takes them from the party ledger. One request less on each check, and Settings no longer has "Send each party's GSTIN".
+- The check that compared the party ledger's GST state with the file's IGST or CGST + SGST is gone; the tax comes from the file's columns, or from Settings › Ledgers, Tax. A file with a single GST column posts CGST + SGST unless Tax is set to IGST only.
+
 # 0.1.5 — Check with Tally reads only what it needs, and says how long each step took (28 Dec 2026)
 - Faster (karty, 28 Dec 2026: a check still took 1 to 2 minutes, the Dealer codes page stayed on "Reading"): every check read every ledger of the company, then every ledger again for the GST details, then the voucher types and cost centres. Now:
   - When every dealer code of the file has a ledger set or saved, Tally is asked only for the ledgers in use, by name (the parties and Settings' sales, tax and round-off ledgers). If one of them is renamed or gone, the whole list is read and the code is found again.

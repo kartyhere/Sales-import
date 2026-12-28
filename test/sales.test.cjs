@@ -59,9 +59,8 @@ test('sales voucher: party by dealer code in the Tally ledger name, credits, rou
   assert.match(xml, /<LEDGERNAME>Sales Spares 18%<\/LEDGERNAME><ISDEEMEDPOSITIVE>No<\/ISDEEMEDPOSITIVE><ISPARTYLEDGER>No<\/ISPARTYLEDGER><AMOUNT>500\.40</);
   assert.match(xml, /<LEDGERNAME>Round Off<\/LEDGERNAME><ISDEEMEDPOSITIVE>Yes<\/ISDEEMEDPOSITIVE><ISPARTYLEDGER>No<\/ISPARTYLEDGER><AMOUNT>-0\.48</);
   assert.match(xml, /<NARRATION>Counter Sales\(Spare\)<\/NARRATION>/);
-  // Party in another state by its ledger's GSTIN, file with CGST + SGST: held back.
-  const gst = new Map([[Tally.ledgerKey('Test Codealer One (10001TST)'), { gstin: '29ZZZPZ0000Z1Z0', state: 'Karnataka' }]]);
-  assert.match(P.buildVoucher(inv[0], settings(), m, { partyGst: gst }).problems.join(' '), /GST state is 29, so the tax should be IGST/);
+  // 0.1.6 (karty): the party ledger's GST details are not compared; the voucher carries no party GSTIN or state.
+  assert.doesNotMatch(xml, /PARTYGSTIN|STATENAME|PLACEOFSUPPLY/);
   // IGST invoice, ledger with the code not in brackets; code with no ledger anywhere.
   assert.equal(P.buildVoucher(inv[2], settings(), m).voucher.lines.find((l) => l.ledger === 'Output IGST').paise, 36000);
   assert.match(P.buildVoucher(inv[3], settings(), m).problems.join(' '), /No party ledger for dealer code 30003TST/);
@@ -71,17 +70,16 @@ test('sales voucher: party by dealer code in the Tally ledger name, credits, rou
   assert.match(P.buildVoucher(inv[0], settings({ voucherType: 'Purchase' }), m).problems.join(' '), /not a Sales type/);
 });
 
-test('one GST column: CGST + SGST in the state, IGST outside by the party ledger; total rounded when the file has none', () => {
+test('one GST column: CGST + SGST, or IGST when Settings says IGST only; total rounded when the file has none', () => {
   const [inv] = X.invoicesFrom(X.readBook([{ name: 'S', aoa: [['Dealer Code', 'Invoice No', 'Invoice Date', 'Taxable', 'GST'], ['10001TST', '16/RS/9', '05-12-2026', 100.3, 18.05]] }]).lines);
   const m = masters();
   const local = P.buildVoucher(inv, settings(), m);
   assert.deepEqual(local.voucher.lines.map((l) => [l.ledger, l.paise]), [['Sales Spares 18%', 10030], ['Output CGST', 903], ['Output SGST', 902], ['Round Off', -35]]);
   assert.equal(local.voucher.total, 11800);
-  const gst = new Map([[Tally.ledgerKey('Test Codealer One (10001TST)'), { gstin: '33ZZZPZ0000Z1Z0' }]]);
-  const inter = P.buildVoucher(inv, settings(), m, { partyGst: gst });
+  assert.match(local.voucher.taxNote, /posted as CGST \+ SGST/);
+  const inter = P.buildVoucher(inv, settings({ taxMode: 'igst' }), m);
   assert.deepEqual(inter.problems, []);
   assert.equal(inter.voucher.lines.find((l) => l.ledger === 'Output IGST').paise, 1805);
-  assert.match(inter.voucher.taxNote, /IGST by the party ledger's state/);
 });
 
 test('check against Tally: found by voucher number with the same amount; different amount waits', () => {

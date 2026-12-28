@@ -330,7 +330,7 @@
     $('host').value = s.tally.host; $('port').value = s.tally.port; $('company').value = s.tally.company;
     $('voucherType').value = s.voucherType; $('numbering').value = s.numbering; $('prefix').value = s.prefix; $('homeState').value = s.homeState;
     $('costCentre').value = s.costCentre;
-    $('narration').value = s.narration; $('sendPartyGst').checked = s.sendPartyGst; $('taxMode').value = s.taxMode; $('roundTotal').checked = s.roundTotal;
+    $('narration').value = s.narration; $('taxMode').value = s.taxMode; $('roundTotal').checked = s.roundTotal;
     for (const id of LEDGER_IDS) $(id).value = s[id];
     $('rateRows').innerHTML = s.rates.map(rateRow).join('');
     $('columnRows').innerHTML = state.info.fields.map((f) => `<tr><td>${esc(f.label)}${f.needed ? ' <span class="hint">(needed)</span>' : ''}</td><td><input data-col="${esc(f.key)}" value="${esc(s.columns[f.key] || '')}" autocomplete="off" placeholder="Usual names" aria-label="Heading for ${esc(f.label)}"></td><td class="usual">${esc(f.names.slice(0, 6).join(', '))}</td></tr>`).join('');
@@ -346,7 +346,7 @@
       tally: { host: $('host').value, port: $('port').value, company: $('company').value },
       voucherType: $('voucherType').value, numbering: $('numbering').value, prefix: $('prefix').value, homeState: $('homeState').value,
       costCentre: $('costCentre').value,
-      narration: $('narration').value, sendPartyGst: $('sendPartyGst').checked, taxMode: $('taxMode').value, roundTotal: $('roundTotal').checked,
+      narration: $('narration').value, taxMode: $('taxMode').value, roundTotal: $('roundTotal').checked,
       ...Object.fromEntries(LEDGER_IDS.map((id) => [id, $(id).value])),
       rates: [...$('rateRows').querySelectorAll('tr')].map((tr) => Object.fromEntries([...tr.querySelectorAll('[data-r]')].map((i) => [i.dataset.r, i.value]))).filter((r) => String(r.rate).trim()),
       columns,

@@ -59,11 +59,10 @@ function cleanSettings(input = {}) {
     costCategory: t(i.costCategory) || 'Primary Cost Category',
     // With no round-off or total column in the file, the invoice total is rounded to whole rupees.
     roundTotal: typeof i.roundTotal === 'boolean' ? i.roundTotal : true,
-    // Which tax: 'file' (the file's CGST/SGST or IGST columns; a file with one GST column goes by the party ledger's state
-    // in Tally), 'local' (always CGST + SGST), 'igst' (always IGST).
+    // Which tax: 'file' (the file's CGST/SGST or IGST columns; a file with one GST column posts CGST + SGST), 'local'
+    // (always CGST + SGST), 'igst' (always IGST).
     taxMode: pick(i.taxMode, ['file', 'local', 'igst'], 'file'),
     homeState: /^\d{2}$/.test(String(i.homeState || '')) ? String(i.homeState) : '32', // Kerala
-    sendPartyGst: typeof i.sendPartyGst === 'boolean' ? i.sendPartyGst : true,
     columns: cleanColumns(i.columns),
     dealers: cleanDealers(i.dealers),
     // 0.1.3 (karty, 28 Dec 2026): keep the ledger found in Tally for each new dealer code, so later checks use it straight

@@ -189,14 +189,13 @@
             <label class="field">Company's GST state code<input id="homeState" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="32"></label>
             <label class="field wide">Narration<input id="narration" autocomplete="off" placeholder="Counter Sales(Spare)"></label>
             <p class="hint wide">Fields you can add: {invoice} {invoiceDate} {code} {dealer}. Parts between | are left out when their fields are empty. The voucher date is the invoice date.</p>
-            <label class="check wide"><input type="checkbox" id="sendPartyGst"> <span>Send each party's GSTIN, state and registration type with the invoice, from its ledger in Tally. The place of supply is the company's state.</span></label>
           </div>
         </section>
         <section class="set-panel" data-panel="ledgers" hidden>
           <h3>Ledgers</h3>
           <p class="hint">The party (debit) is the co-dealer's ledger for its dealer code. The lines below are credited.</p>
           <div class="grid">
-            <label class="field wide">Tax<select id="taxMode"><option value="file">As the file shows (IGST amount posts as IGST, CGST and SGST as they are; one GST column goes by the party ledger's state)</option><option value="local">CGST + SGST only</option><option value="igst">IGST only</option></select></label>
+            <label class="field wide">Tax<select id="taxMode"><option value="file">As the file shows (IGST amount posts as IGST, CGST and SGST as they are; one GST column posts CGST + SGST)</option><option value="local">CGST + SGST only</option><option value="igst">IGST only</option></select></label>
             <label class="field">Sales ledger, within the state (CGST + SGST)<input id="salesLedger" data-list="ledgerList" autocomplete="off"></label>
             <label class="field">Sales ledger, other states (IGST)<input id="salesIgstLedger" data-list="ledgerList" autocomplete="off"></label>
             <label class="field">IGST ledger<input id="igstLedger" data-list="ledgerList" autocomplete="off"></label>
