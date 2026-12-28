@@ -1,3 +1,15 @@
+# 0.1.3 — faster check and post, saved dealer ledgers, SPARE PARTS cost centre, scrolling (28 Dec 2026)
+- Faster with Tally (karty, 28 Dec 2026: the check took long and posting one invoice took about two minutes). Tally is asked only for what the invoices being checked or posted need:
+  - The invoice number is what counts (karty): once proven for the company, Tally is asked only for the sales carrying the invoices' numbers (a few numbers per request, 45 days either side of their dates), in place of every date's vouchers. A sale with the same number on another date is found too. It is proven on a check whose date reads found invoices of the file already in Tally, when the read by number found every one of them; a sale found only by its bill name keeps the date reads.
+  - Until then each date is read from Tally's own list of sales, once that gave exactly the sales of the full read (the full read went through every voucher of the year for each date).
+  - What was proven is remembered on this computer for a week (company name and date only).
+  - The ledger list and the party ledgers' GST details come in one read, where they were two.
+  - Post looks up only the invoices being posted, uses the ledger list read for the preview (at most 3 minutes old; Tally refuses a voucher whose ledger is gone), and reads back only those invoices.
+- Saved dealer ledgers (karty, 28 Dec 2026): the ledger found in Tally for each dealer code is saved after each check (Settings › Dealer codes, on by default; "Save found ledgers" on the Dealer codes page when it is off). Each check still confirms the ledger is in Tally; a saved one that is gone is looked for again. A ledger typed for a code is never replaced.
+- Cost centre (karty, 28 Dec 2026, from a sale entered by hand): the sales amount goes to the SPARE PARTS cost centre (Primary Cost Category), in Settings › Ledgers; empty for none. Only when the sales ledger has cost centres on in Tally; a cost centre missing in Tally holds the invoice To check.
+- Scrolling (karty, 28 Dec 2026): the wheel over the top bar, beside a table or on a table scrolls the page; over a table, down first brings the whole table into view, then the table, then the page again. The post window scrolls when it is taller than the screen.
+- Ledger and voucher type suggestions now show under the boxes (they never did).
+
 # 0.1.2 — GST check, 51 paise round off, two sales ledgers (28 Dec 2026)
 - Two sales ledgers (karty, 28 Dec 2026): one for sales within the state (CGST + SGST), another for sales to other states (IGST), in Settings › Ledgers and per GST rate.
 - Round off at most 51 paise (karty, 28 Dec 2026), was ₹1: a bill whose taxable and GST are further from its Net Bill Amount waits To check.

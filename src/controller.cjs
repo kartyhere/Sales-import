@@ -53,10 +53,18 @@ async function mastersFor(fresh) {
 }
 handle('tally:masters', async (fresh) => {
   const m = await mastersFor(!!fresh);
-  return { company: m.company, ledgers: m.ledgers.map((l) => ({ name: l.name, group: l.group })), types: m.types.filter((x) => P.isSalesType(x.name, m.types)).map((x) => x.name) };
+  return { company: m.company, ledgers: m.ledgers.map((l) => ({ name: l.name, group: l.group })), types: m.types.filter((x) => P.isSalesType(x.name, m.types)).map((x) => x.name), costCentres: m.costCentres || [] };
 });
 const seriesBook = () => [];
 handle('dealer:set', (code, ledger) => { const s = loadSettings(); return saveSettings(S.setDealer(s, String(code || ''), String(ledger || ''))); });
+// Saves the ledgers the last check found by dealer code (when keeping them by itself is turned off).
+handle('dealer:saveFound', () => {
+  const last = data().lastCheck();
+  const found = last && last.codes ? last.codes : {};
+  const next = S.saveFound(loadSettings(), found);
+  if (next) saveSettings({ dealers: next.dealers });
+  return { saved: next ? next.saved : 0, settings: loadSettings(), view: importView() };
+});
 
 // ---------- the sales Excel ----------
 handle('file:open', async () => {
@@ -101,34 +109,64 @@ function importView() {
   return { ...base, failed, summary: P.summarize(base.rows), checkedAt: last ? last.at : '', company: last ? last.company : '', upload, codes: [...codes.values()].sort((a, b) => a.code.localeCompare(b.code)), dates: P.datesOf(f.invoices) };
 }
 handle('import:get', () => importView());
-// The party ledgers' GST details (state, to tell CGST + SGST from IGST), read with each check and post and kept in memory
-// only, so the page shows the same vouchers as the check until the app closes.
-let partyGstCache = null;
-async function partyGstOf(company) {
-  try { partyGstCache = { company, map: await Tally.readPartyGstFrom({ ...loadSettings().tally, company }) }; } catch (e) { partyGstCache = null; }
-  return partyGstCache ? partyGstCache.map : null;
+// The party ledgers' GST details (state, to tell CGST + SGST from IGST), read with the ledger list (0.1.3: one read
+// where there were two) and kept in memory only, so the page shows the same vouchers as the check until the app closes.
+const knownPartyGst = () => (mastersCache && mastersCache.m.partyGst) || null;
+// The companies whose quick read of sales matched the full read on this computer, with the day it last did (0.1.3).
+// Only the company name and a date are kept. After a week without a match the full read proves it again.
+const QUICK_DAYS = 7;
+const quickFile = () => path.join(dataDir, 'quick.json');
+// kind: 'sales' (the quick read of a date's sales) or 'number' (the read by invoice number).
+const quickKey = (company, kind) => (kind === 'number' ? `${company}|number` : company);
+function quickProven(company, kind = 'sales') {
+  try { const at = JSON.parse(fs.readFileSync(quickFile(), 'utf8'))[quickKey(company, kind)]; return !!at && Date.now() - Date.parse(at) < QUICK_DAYS * 864e5; } catch { return false; }
 }
-const knownPartyGst = () => (partyGstCache && mastersCache && partyGstCache.company === mastersCache.m.company ? partyGstCache.map : null);
+function noteQuick(company, quick, kind = 'sales') {
+  const k = quickKey(company, kind);
+  let all = {}; try { all = JSON.parse(fs.readFileSync(quickFile(), 'utf8')) || {}; } catch { all = {}; }
+  if (quick === 'proven') { if (all[k] && Date.now() - Date.parse(all[k]) < 864e5) return; all[k] = new Date().toISOString(); }
+  else if (quick === 'off') { if (!(k in all)) return; delete all[k]; }
+  else return;
+  fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(quickFile(), JSON.stringify(all));
+}
 async function freshCheck(keys, { fresh = true } = {}) {
   const st = data();
-  const invoices = st.file().invoices;
+  const all = st.file().invoices;
   const want = keys ? new Set(keys) : null;
-  const dates = P.datesOf(want ? invoices.filter((i) => want.has(i.key)) : invoices);
-  progress('check', 0, dates.length + 3, 'Asking Tally for the company, ledgers and voucher types…');
+  // 0.1.3 (karty, 28 Dec 2026): only the invoices being checked or posted are looked up in Tally.
+  const invoices = want ? all.filter((i) => want.has(i.key)) : all;
+  const dates = P.datesOf(invoices);
+  progress('check', 0, dates.length + 1, 'Asking Tally for the company, ledgers and voucher types…');
   const masters = await mastersFor(fresh);
-  progress('check', 1, dates.length + 3, "Reading the party ledgers' GST details from Tally…");
-  const partyGst = await partyGstOf(masters.company);
   const s = loadSettings();
-  const { vouchersByDate } = await P.readTally(s, dates, { masters, onDate: (i, n, d) => progress('check', i + 2, n + 3, `Reading Tally's vouchers of ${P.dmy(d)} (${i + 1} of ${n})…`) });
-  const check = P.checkBills({ invoices, settings: s, vouchersByDate, masters, posted: st.posted(), book: seriesBook(), partyGst });
-  return { check, masters, partyGst };
+  const { vouchersByDate, byNumber, quick, number } = await P.readTally(s, dates, { masters, invoices: invoices.filter((i) => i.invoiceDate),
+    quickStart: quickProven(masters.company) ? 'proven' : '', numberStart: quickProven(masters.company, 'number') ? 'proven' : '',
+    onDate: (i, n, d, q, how) => progress('check', i + 1, n + 1, how === 'number' ? `Looking up ${invoices.length} invoice number${invoices.length === 1 ? '' : 's'} in Tally…` : `Reading Tally's sales of ${P.dmy(d)} (${i + 1} of ${n})…`) });
+  noteQuick(masters.company, quick); noteQuick(masters.company, number, 'number');
+  const partyGst = masters.partyGst || null;
+  // Invoices not looked up (not asked for) are checked too, but stay as they were (Not checked) in the plan.
+  const check = P.checkBills({ invoices: all, settings: s, vouchersByDate, byNumber, masters, posted: st.posted(), book: seriesBook(), partyGst });
+  if (want) for (const r of check.rows) if (!want.has(r.key) && r.status !== 'toCheck') { r.status = 'unchecked'; r.reason = 'Check with Tally first.'; }
+  return { check, masters, partyGst, quick, number };
+}
+// 0.1.3 (karty, 28 Dec 2026): the ledgers found in Tally by dealer code are saved in Settings › Dealer codes, so later
+// imports use them straight away (Settings › Dealer codes, "Save the ledger found..."; on by default).
+function keepFound(check, force = false) {
+  const s = loadSettings();
+  if (!force && !s.keepFound) return 0;
+  const found = codesFound(check);
+  const next = S.saveFound(s, found);
+  if (!next) return 0;
+  saveSettings({ dealers: next.dealers });
+  return next.saved;
 }
 handle('import:check', async () => {
   if (!data().file().invoices.length) throw new Error('Upload the sales Excel first.');
   const { check, masters } = await freshCheck(null);
   data().saveCheck({ company: masters.company, rows: savedRows(check), codes: codesFound(check) });
+  const savedCodes = keepFound(check);
   progress('check', 1, 1, 'Done.');
-  return importView();
+  return { ...importView(), savedCodes };
 });
 
 // ---------- posting ----------
@@ -140,8 +178,8 @@ const planView = (plan, company) => ({
 });
 async function salesPlan(keys, fresh) {
   const list = Array.isArray(keys) ? keys.map(String).slice(0, 20000) : [];
-  const { check, masters, partyGst } = await freshCheck(list, { fresh });
-  return { plan: P.planFrom(check, list), masters, partyGst };
+  const { check, masters, partyGst, quick, number } = await freshCheck(list, { fresh });
+  return { plan: P.planFrom(check, list), masters, partyGst, quick, number };
 }
 handle('post:preview', async (keys) => {
   const { plan, masters } = await salesPlan(keys, false);
@@ -152,12 +190,14 @@ handle('post:run', async (keys, expect) => {
   if (postingNow) throw new Error('Posting is already running.');
   postingNow = true;
   try {
-    const { plan, masters, partyGst } = await salesPlan(keys, true);
+    // 0.1.3: the ledger list read for the preview (at most 3 minutes ago) is used again; Tally refuses a voucher whose
+    // ledger is gone. The sales already in Tally are always read afresh.
+    const { plan, masters, partyGst, quick, number } = await salesPlan(keys, false);
     if (!expect || expect.company !== masters.company || expect.rows !== sigOf(plan)) return { moved: true, plan: planView(plan, masters.company) };
     if (!plan.rows.length) throw new Error('Nothing to post.');
     if (!loadSettings().backupConfirmed) saveSettings({ backupConfirmed: true });
     const st = data();
-    const result = await P.post(loadSettings(), masters.company, plan, { partyGst,
+    const result = await P.post(loadSettings(), masters.company, plan, { partyGst, quick: quick === 'proven' || quickProven(masters.company), numberMasters: number === 'proven' || quickProven(masters.company, 'number') ? masters : null,
       onProgress: (i, total, label) => progress('post', i, total, label),
       onPosted: (row, r) => st.markPosted(row.key, { day: row.voucher.date, by: currentUser(), invoiceNo: row.invoice.invoiceNo, amount: row.voucher.total, lastId: r.lastId }),
     });

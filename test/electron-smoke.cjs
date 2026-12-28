@@ -1,6 +1,7 @@
 'use strict';
 // The real window against a pretend Tally: upload a made-up co-dealer spare sales Excel, check, set a missing dealer code's
-// ledger on the Dealer codes page, check again, preview and post, save the Excel, light theme, Settings › Columns.
+// ledger on the Dealer codes page, check again, preview and post, save the Excel, light theme, Settings › Columns, and the
+// wheel scrolling the page (0.1.3).
 // LICENSE_TEST_OFF=1 LOGIN_TEST_USER='TEST USER' SHOTS=shots xvfb-run -a npx electron --no-sandbox --disable-gpu test/electron-smoke.cjs
 const { app } = require('electron');
 const path = require('node:path'), os = require('node:os'), fs = require('node:fs'), assert = require('node:assert');
@@ -34,6 +35,20 @@ async function run() {
   assert.equal(await js("document.getElementById('whoName').textContent"), process.env.LOGIN_TEST_USER || 'TEST USER');
   await click('openFile'); await until("/4 invoices read, period 01\\/12\\/2026 to 02\\/12\\/2026, 2 rows not 16\\/RS left out/.test(document.getElementById('message').textContent)");
   await click('check'); await until("/^Checked\\. 2 ready to post, 1 already in Tally, 1 to check/.test(document.getElementById('message').textContent)"); assert.equal(await js("document.getElementById('periodText').textContent"), '01/12/2026 to 02/12/2026'); await shot('1-checked');
+  // 0.1.3, scrolling (karty, 28 Dec 2026): the wheel over the top bar, the space beside the table or the table itself
+  // scrolls the page; over the table, down first brings the whole table into view.
+  const wheel = async (sel, dy, at = 'center') => {
+    const r = await js(`(()=>{const b=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {x:b.left,y:b.top,w:b.width,h:b.height};})()`);
+    const x = Math.round(at === 'left' ? r.x + 12 : r.x + r.w / 2), y = Math.round(at === 'top' ? r.y + 10 : r.y + Math.min(r.h / 2, 60));
+    wc.sendInputEvent({ type: 'mouseMove', x, y }); wc.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: -dy, canScroll: true }); await wait(250);
+  };
+  const top = () => js("document.getElementById('salesView').scrollTop");
+  assert.ok(await js("document.getElementById('salesView').scrollHeight > document.getElementById('salesView').clientHeight + 50"), 'the page is taller than the window');
+  await js("document.getElementById('salesView').scrollTop = 0"); await wheel('.topbar', 120); assert.ok(await top() > 0, 'wheel over the top bar scrolls the page');
+  await js("document.getElementById('salesView').scrollTop = 0"); await wheel('#tableWrap', 120); assert.ok(await top() > 0, 'wheel over the table first scrolls the page');
+  await js("document.getElementById('salesView').scrollTop = 0"); await wheel('.main', 120, 'left'); assert.ok(await top() > 0, 'wheel beside the table scrolls the page');
+  const was = await top(); await wheel('.topbar', -120); assert.ok(await top() < was, 'and back up');
+  await js("document.getElementById('salesView').scrollTop = 0");
   await js("document.querySelector('[data-page=codes]').click()"); await until("/30003TST/.test(document.getElementById('codeRows').textContent)");
   await js("(()=>{const i=document.querySelector('#codeRows [data-code=\"30003TST\"]');i.value='Test Codealer One (10001TST)';i.dispatchEvent(new Event('change',{bubbles:true}))})()");
   await until("/30003TST: Test Codealer One/.test(document.getElementById('toast').textContent)"); await shot('2-codes');

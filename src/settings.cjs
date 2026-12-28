@@ -22,14 +22,15 @@ function cleanRates(list) {
   }
   return out.sort((a, b) => Number(a.rate) - Number(b.rate));
 }
-// Dealer code → Tally party ledger, typed in Settings or on the page. A code set here comes before the code found in a
-// Tally ledger's name.
+// Dealer code → Tally party ledger, typed in Settings or on the page (from 'set'), or found in Tally by the code in a
+// ledger's name and saved for later imports (from 'found', 0.1.3, karty 28 Dec 2026). A code here comes before the
+// search of Tally's ledger names; a saved 'found' ledger that is no longer in Tally is looked for again.
 function cleanDealers(list) {
   const out = []; const seen = new Set();
   for (const d of Array.isArray(list) ? list : []) {
     const code = codeKey(t(d && d.code, 40)), ledger = t(d && d.ledger);
     if (!code || !ledger || seen.has(code)) continue;
-    seen.add(code); out.push({ code, ledger });
+    seen.add(code); out.push({ code, ledger, from: d.from === 'found' ? 'found' : 'set' });
     if (out.length >= MAX_DEALERS) break;
   }
   return out.sort((a, b) => a.code.localeCompare(b.code));
@@ -52,6 +53,10 @@ function cleanSettings(input = {}) {
     salesLedger: t(i.salesLedger), salesIgstLedger: t(i.salesIgstLedger), cgstLedger: t(i.cgstLedger), sgstLedger: t(i.sgstLedger), igstLedger: t(i.igstLedger),
     rates: cleanRates(i.rates),
     roundLedger: t(i.roundLedger),
+    // 0.1.3 (karty, 28 Dec 2026): the sales amount goes to this cost centre, as in a sale entered in Tally by hand.
+    // Empty: no cost centre.
+    costCentre: typeof i.costCentre === 'string' ? t(i.costCentre) : 'SPARE PARTS',
+    costCategory: t(i.costCategory) || 'Primary Cost Category',
     // With no round-off or total column in the file, the invoice total is rounded to whole rupees.
     roundTotal: typeof i.roundTotal === 'boolean' ? i.roundTotal : true,
     // Which tax: 'file' (the file's CGST/SGST or IGST columns; a file with one GST column goes by the party ledger's state
@@ -61,15 +66,33 @@ function cleanSettings(input = {}) {
     sendPartyGst: typeof i.sendPartyGst === 'boolean' ? i.sendPartyGst : true,
     columns: cleanColumns(i.columns),
     dealers: cleanDealers(i.dealers),
+    // 0.1.3 (karty, 28 Dec 2026): keep the ledger found in Tally for each new dealer code, so later checks use it straight
+    // away. Each check still confirms the ledger is in Tally.
+    keepFound: typeof i.keepFound === 'boolean' ? i.keepFound : true,
     backupConfirmed: i.backupConfirmed === true,
   };
 }
-function setDealer(s, code, ledger) {
+function setDealer(s, code, ledger, from = 'set') {
   const k = codeKey(code);
   if (!k) throw new Error('No dealer code.');
   const dealers = (s.dealers || []).filter((d) => d.code !== k);
-  if (t(ledger)) dealers.push({ code: k, ledger: t(ledger) });
+  if (t(ledger)) dealers.push({ code: k, ledger: t(ledger), from });
   return { ...s, dealers: cleanDealers(dealers) };
+}
+// Saves the ledgers found in Tally for codes that have none here yet ({ code: ledger }); a code already set or saved is
+// left as it is unless its saved ledger was found again under another name (from 'found' only). Returns null when
+// nothing changed.
+function saveFound(s, found) {
+  const by = new Map((s.dealers || []).map((d) => [d.code, d]));
+  let changed = 0;
+  for (const [code, ledger] of Object.entries(found || {})) {
+    const k = codeKey(code), l = t(ledger);
+    if (!k || !l) continue;
+    const d = by.get(k);
+    if (d && (d.from !== 'found' || d.ledger === l)) continue;
+    by.set(k, { code: k, ledger: l, from: 'found' }); changed += 1;
+  }
+  return changed ? { ...s, dealers: cleanDealers([...by.values()]), saved: changed } : null;
 }
 // The ledgers for one tax rate: the rate's own row where filled, else the defaults.
 function ledgersForRate(s, rate) {
@@ -77,4 +100,4 @@ function ledgersForRate(s, rate) {
   return { sales: row.sales || s.salesLedger, salesIgst: row.salesIgst || s.salesIgstLedger, cgst: row.cgst || s.cgstLedger, sgst: row.sgst || s.sgstLedger, igst: row.igst || s.igstLedger };
 }
 
-module.exports = { cleanSettings, cleanDealers, cleanColumns, cleanRates, setDealer, ledgersForRate, NARRATION };
+module.exports = { cleanSettings, cleanDealers, cleanColumns, cleanRates, setDealer, saveFound, ledgersForRate, NARRATION };

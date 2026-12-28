@@ -62,7 +62,9 @@ function ledgersWithCode(masters, code) {
 // known: code → ledger found in Tally's names at the last check, used while Tally's ledger list has not been read again.
 function partyFor(s, inv, masters, book, known = null) {
   const set = (s.dealers || []).find((d) => d.code === inv.code);
-  if (set) return { ledger: set.ledger, from: 'set' };
+  if (set && set.from !== 'found') return { ledger: set.ledger, from: 'set' };
+  // A ledger saved from an earlier search: used as it is, unless Tally's ledger list is here and no longer has it.
+  if (set) { const have = ledgersOf(masters); if (!have || have.has(key(set.ledger))) return { ledger: set.ledger, from: 'saved' }; }
   if (!masters && known && known[inv.code]) return { ledger: known[inv.code], from: 'tally' };
   const hits = ledgersWithCode(masters, inv.code);
   if (hits.length === 1) return { ledger: hits[0].name, from: 'tally' };
@@ -151,6 +153,19 @@ function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, know
     else if (r.kind === 'local') { add(L.cgst, Tally.paise(r.cgst), `CGST ${r.rate / 2}%`); add(L.sgst, Tally.paise(r.sgst), `SGST ${r.rate / 2}%`); }
     else { const half = Math.round(tax / 2); add(L.cgst, half, `CGST ${r.rate / 2}%`); add(L.sgst, tax - half, `SGST ${r.rate / 2}%`); }
   }
+  // 0.1.3 (karty, 28 Dec 2026): each sales line goes to the cost centre in Settings (SPARE PARTS), as a sale entered by
+  // hand does, when the sales ledger has cost centres turned on in Tally (or Tally's ledgers are not read yet).
+  if (s.costCentre) {
+    const known = masters && Array.isArray(masters.costCentres) ? new Set(masters.costCentres.map(key)) : null;
+    let used = false;
+    for (const l of lines) {
+      if (!/^sales /.test(l.what)) continue;
+      const m = ledgerSet && ledgerSet.get(key(l.ledger));
+      if (m && !m.costCentres) continue;
+      l.costCentre = s.costCentre; l.costCategory = s.costCategory; used = true;
+    }
+    if (used && known && !known.has(key(s.costCentre))) problems.push(`The cost centre "${s.costCentre}" is not in Tally.`);
+  }
   const cr = lines.reduce((x, l) => x + l.paise, 0);
   // The total: the file's invoice total where it has one; else taxable + GST + the file's round off; else rounded to whole
   // rupees when Settings says so.
@@ -193,7 +208,9 @@ function voucherXml(v) {
   for (const l of v.lines) {
     const credit = l.paise > 0;
     const a = `${credit ? '' : '-'}${rupees(Math.abs(l.paise))}`;
-    out += `<LEDGERENTRIES.LIST><LEDGERNAME>${x(l.ledger)}</LEDGERNAME><ISDEEMEDPOSITIVE>${credit ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>${a}</AMOUNT></LEDGERENTRIES.LIST>`;
+    const cc = l.costCentre ? `<CATEGORYALLOCATIONS.LIST><CATEGORY>${x(l.costCategory || 'Primary Cost Category')}</CATEGORY><ISDEEMEDPOSITIVE>${credit ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE>`
+      + `<COSTCENTREALLOCATIONS.LIST><NAME>${x(l.costCentre)}</NAME><AMOUNT>${a}</AMOUNT></COSTCENTREALLOCATIONS.LIST></CATEGORYALLOCATIONS.LIST>` : '';
+    out += `<LEDGERENTRIES.LIST><LEDGERNAME>${x(l.ledger)}</LEDGERNAME><ISDEEMEDPOSITIVE>${credit ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>${a}</AMOUNT>${cc}</LEDGERENTRIES.LIST>`;
   }
   return out + '</VOUCHER>';
 }
@@ -214,25 +231,26 @@ function findInTally(inv, vouchers, party) {
     if (!by) continue;
     const own = party ? v.entries.filter((e) => key(e.ledger) === key(party) && e.side === 'Dr') : [];
     const list = own.length ? own : v.entries.filter((e) => e.side === 'Dr');
-    hits.push({ number: v.number, type: v.type, party: v.party, by, amount: list.reduce((x, e) => x + e.amount, 0), sameParty: !party || !v.party || key(v.party) === key(party) });
+    hits.push({ number: v.number, type: v.type, party: v.party, date: v.date, by, amount: list.reduce((x, e) => x + e.amount, 0), sameParty: !party || !v.party || key(v.party) === key(party) });
   }
   return hits;
 }
 
 // Every invoice of the import with its status: inTally, ready, toCheck, posted (by this app, not seen in Tally since),
 // unchecked (Tally not read yet).
-function checkBills({ invoices, settings, vouchersByDate = null, masters = null, posted = {}, book = [], partyGst = null, known = null }) {
+// byNumber (0.1.3): the sales Tally has under the invoices' numbers on any date near them, in place of vouchersByDate.
+function checkBills({ invoices, settings, vouchersByDate = null, byNumber = null, masters = null, posted = {}, book = [], partyGst = null, known = null }) {
   const s = S.cleanSettings(settings);
   const rows = invoices.map((inv) => {
     const { voucher, problems } = buildVoucher(inv, s, masters, { book, partyGst, known });
-    const vouchers = vouchersByDate ? (vouchersByDate[voucher.date] || null) : null;
+    const vouchers = byNumber || (vouchersByDate ? (vouchersByDate[voucher.date] || null) : null);
     const hits = vouchers ? findInTally(inv, vouchers, voucher.party) : [];
     const was = posted[inv.key];
     let status = 'ready', reason = '';
     const exact = hits.find((h) => h.amount === voucher.total && h.sameParty);
-    if (exact) { status = 'inTally'; reason = `In Tally as ${exact.type || 'voucher'} ${exact.number || '(no number)'} (found by ${exact.by.toLowerCase()})${was ? ', posted by this app' : ''}.`; }
+    if (exact) { status = 'inTally'; reason = `In Tally as ${exact.type || 'voucher'} ${exact.number || '(no number)'} (found by ${exact.by.toLowerCase()}${exact.date && exact.date !== voucher.date ? `, dated ${dmy(exact.date)}` : ''})${was ? ', posted by this app' : ''}.`; }
     else if (hits.length) { const h = hits[0]; status = 'toCheck'; reason = `Tally has ${h.type || 'a voucher'} ${h.number || ''} with this number but ${h.sameParty ? '' : `party ${h.party} and `}amount ${rupees(h.amount)}.`.replace(/\s+/g, ' '); }
-    else if (was) { status = 'toCheck'; reason = `Posted by this app on ${dmy(String(was.at || '').slice(0, 10))}, but not found in Tally on ${dmy(voucher.date)}. Look in Tally before posting again.`; }
+    else if (was) { status = 'toCheck'; reason = `Posted by this app on ${dmy(String(was.at || '').slice(0, 10))}, but not found in Tally ${byNumber ? 'under its number' : `on ${dmy(voucher.date)}`}. Look in Tally before posting again.`; }
     else if (problems.length) { status = 'toCheck'; reason = problems.join(' '); }
     else if (!vouchers) { status = 'unchecked'; reason = 'Check with Tally first.'; }
     else if (voucher.taxNote) reason = voucher.taxNote;
@@ -248,19 +266,78 @@ function summarize(rows) {
 }
 const datesOf = (invoices) => [...new Set(invoices.map((i) => i.invoiceDate).filter(Boolean))].sort();
 // Company, ledgers and voucher types, then each date's vouchers (one date per request), keeping the sales.
-async function readTally(settings, dates, { tally = Tally.ask, onDate = () => {}, masters: known = null } = {}) {
+// Sales Import 0.1.3 (karty, 28 Dec 2026: the check took long): the quick read of a date asks Tally for its sales only,
+// from Tally's own list of sales, where the full read makes Tally go through every voucher of the year for each date.
+// It is used only once it has given, on a date with sales, exactly the sales of the full read for this company
+// (quickStart 'proven': it has done so on this computer lately). Any difference or error, and the full read is used for
+// every date of this check. Without Tally's list of voucher types nothing is left out and the quick read is not used.
+const vchSig = (v) => `${v.type}|${v.number}|${v.reference}|${v.party}|${v.cancelled}|${v.entries.map((e) => `${e.ledger}:${e.side}${e.amount}:${e.bills.join('/')}`).sort().join(',')}`;
+// The window of dates the read by invoice number covers: 45 days either side of the invoices' dates (a sale entered by
+// hand on another date is still found), at most 400 days.
+function numberWindow(dates) {
+  const d = dates.filter(Boolean).sort();
+  if (!d.length) return null;
+  const shift = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+  const from = shift(d[0], -45), to = shift(d[d.length - 1], 45);
+  return (Date.parse(to) - Date.parse(from)) / 864e5 <= 400 ? { from, to } : null;
+}
+// The sales that carry these invoices' numbers, by the read by invoice number (0.1.3).
+async function readByNumber(conn, invoices, masters, { tally = Tally.ask } = {}) {
+  const w = numberWindow(invoices.map((i) => i.invoiceDate));
+  if (!w) throw new Error('The invoices span too many days for the read by number.');
+  const list = await Tally.fetchSalesByNumber(conn, invoices.map((i) => i.invoiceNo), w.from, w.to, { tally });
+  const typesKnown = (masters.types || []).some((x) => isSalesType(x.name, masters.types));
+  return typesKnown ? list.filter((v) => isSalesType(v.type, masters.types)) : list;
+}
+// 0.1.3 (karty, 28 Dec 2026: the invoice number is the one thing that matters, and posting one invoice took about two
+// minutes): once proven for this company (numberStart 'proven'), Tally is asked only for the sales carrying the
+// invoices' numbers, a few numbers per request, in place of every date's vouchers. It is proven when, on a check whose
+// date reads found invoices of the file already in Tally, the read by number found every one of those vouchers too; any
+// voucher it missed (one found only by its bill name, say) or an error, and the date reads are used.
+async function readTally(settings, dates, { tally = Tally.ask, onDate = () => {}, masters: known = null, quickStart = '', invoices = null, numberStart = '' } = {}) {
   const s = S.cleanSettings(settings);
   if (dates.length > MAX_DATES) throw new Error(`The invoices cover ${dates.length} dates. Import at most ${MAX_DATES} dates at a time.`);
   const masters = known || await Tally.readMasters(s.tally, { tally });
   const conn = { ...s.tally, company: masters.company };
   const typesKnown = (masters.types || []).some((x) => isSalesType(x.name, masters.types));
+  const kept = (list) => (typesKnown ? list.filter((v) => isSalesType(v.type, masters.types)) : list);
+  let quick = typesKnown ? (quickStart === 'proven' ? 'proven' : 'unproven') : 'off';
+  // Invoice numbers the read can ask for, over a window it allows; else the date reads only, and what was proven stays.
+  const canNumber = !!(invoices && invoices.length && numberWindow(invoices.map((i) => i.invoiceDate)) && invoices.every((i) => /^[A-Za-z0-9/._-]{1,60}$/.test(String(i.invoiceNo || '').trim())));
+  let number = typesKnown && canNumber ? (numberStart === 'proven' ? 'proven' : 'unproven') : '';
+  if (number === 'proven') {
+    onDate(0, 1, '', true, 'number');
+    try { return { masters, vouchersByDate: null, byNumber: await readByNumber(conn, invoices, masters, { tally }), quick: '', number }; }
+    catch (e) { number = 'off'; }
+  }
   const vouchersByDate = {};
   for (let i = 0; i < dates.length; i += 1) {
-    onDate(i, dates.length, dates[i]);
-    const list = await Tally.fetchDayVouchers(conn, dates[i], { tally });
-    vouchersByDate[dates[i]] = typesKnown ? list.filter((v) => isSalesType(v.type, masters.types)) : list;
+    const day = dates[i];
+    onDate(i, dates.length, day, quick === 'proven');
+    if (quick === 'proven') {
+      try { vouchersByDate[day] = kept(await Tally.fetchDaySales(conn, day, { tally })); continue; } catch (e) { quick = 'off'; }
+    }
+    const full = kept(await Tally.fetchDayVouchers(conn, day, { tally }));
+    vouchersByDate[day] = full;
+    if (quick === 'unproven' && full.length) {
+      let fast = null;
+      try { fast = kept(await Tally.fetchDaySales(conn, day, { tally })); } catch (e) { fast = null; }
+      const a = full.map(vchSig).sort().join('\n'), b = fast ? fast.map(vchSig).sort().join('\n') : null;
+      quick = a === b ? 'proven' : 'off';
+    }
   }
-  return { masters, vouchersByDate };
+  if (number === 'unproven') {
+    // The vouchers the date reads matched to an invoice; the read by number must find each of them.
+    const seen = new Map();
+    for (const inv of invoices) for (const v of vouchersByDate[inv.invoiceDate] || []) if (findInTally(inv, [v], '').length) seen.set(vchSig(v), inv);
+    if (seen.size) {
+      let got = null;
+      try { got = await readByNumber(conn, [...new Set(seen.values())], masters, { tally }); } catch (e) { got = null; }
+      const have = new Set((got || []).map(vchSig));
+      number = got && [...seen.keys()].every((k) => have.has(k)) ? 'proven' : 'off';
+    }
+  }
+  return { masters, vouchersByDate, byNumber: null, quick, number };
 }
 function planFrom(check, keys) {
   const want = new Set(keys || []);
@@ -271,7 +348,7 @@ function planFrom(check, keys) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // One voucher per request. A sale Tally refuses is set aside with Tally's reason and the rest still go in; posting stops
 // only when Tally cannot be reached. Then each date is read back to see which landed.
-async function post(settings, company, plan, { tally = Tally.ask, send = Tally.postXml, onProgress = () => {}, onPosted = () => {}, gap = GAP_MS, partyGst = null } = {}) {
+async function post(settings, company, plan, { tally = Tally.ask, send = Tally.postXml, onProgress = () => {}, onPosted = () => {}, gap = GAP_MS, partyGst = null, quick = false, numberMasters = null } = {}) {
   const s = S.cleanSettings(settings);
   const conn = { ...s.tally, company };
   const done = [], failed = []; let stopped = null;
@@ -294,12 +371,16 @@ async function post(settings, company, plan, { tally = Tally.ask, send = Tally.p
   onProgress(plan.rows.length, plan.rows.length, 'Reading the dates back from Tally…');
   let landed = null;
   try {
+    const rowsDone = done.map((x) => plan.rows.find((r) => r.key === x.key));
+    // 0.1.3: by invoice number when that read is proven for this company (masters given), else each date's sales.
+    let back = null;
+    if (numberMasters && rowsDone.length) { try { back = await readByNumber(conn, rowsDone.map((r) => r.invoice), numberMasters, { tally }); } catch (e) { back = null; } }
     const byDate = {};
-    for (const d of [...new Set(done.map((x) => plan.rows.find((r) => r.key === x.key).voucher.date))]) byDate[d] = await Tally.fetchDayVouchers(conn, d, { tally });
-    landed = done.map((d) => { const row = plan.rows.find((x) => x.key === d.key); const h = findInTally(row.invoice, byDate[row.voucher.date], row.voucher.party).find((x) => x.amount === d.total); return { ...d, found: !!h, tallyNumber: h ? h.number : '' }; });
+    if (!back) for (const d of [...new Set(rowsDone.map((r) => r.voucher.date))]) byDate[d] = quick ? await Tally.fetchDaySales(conn, d, { tally }) : await Tally.fetchDayVouchers(conn, d, { tally });
+    landed = done.map((d) => { const row = plan.rows.find((x) => x.key === d.key); const h = findInTally(row.invoice, back || byDate[row.voucher.date], row.voucher.party).find((x) => x.amount === d.total); return { ...d, found: !!h, tallyNumber: h ? h.number : '' }; });
   } catch (e) { landed = null; }
   const tried = new Set([...done.map((d) => d.key), ...failed.map((f) => f.key), ...(stopped ? [stopped.key] : [])]);
   return { done, failed, stopped, landed, notTried: plan.rows.filter((r) => !tried.has(r.key)).map((r) => r.invoice.invoiceNo) };
 }
 
-module.exports = { GST_STATES, partyGstFor, isSalesType, partyFor, partyState, ledgersWithCode, narrationFor, buildVoucher, voucherXml, importEnvelope, findInTally, checkBills, summarize, datesOf, readTally, planFrom, post, dmy, rupees, MAX_DATES };
+module.exports = { GST_STATES, partyGstFor, isSalesType, partyFor, partyState, ledgersWithCode, narrationFor, buildVoucher, voucherXml, importEnvelope, findInTally, checkBills, summarize, datesOf, readTally, readByNumber, numberWindow, planFrom, post, dmy, rupees, MAX_DATES };

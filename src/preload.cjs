@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('si', {
   testTally: call('tally:test'),
   masters: (fresh) => call('tally:masters')(!!fresh),
   setDealer: call('dealer:set'),
+  saveFound: call('dealer:saveFound'),
   openFile: call('file:open'),
   importView: call('import:get'),
   check: call('import:check'),

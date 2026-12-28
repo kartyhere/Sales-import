@@ -87,8 +87,8 @@
       <section class="panel">
         <p class="eyebrow">Party ledgers</p>
         <h3>Dealer codes in the file</h3>
-        <p class="hint">Each code gets its party ledger in this order: the ledger set here (kept in Settings › Dealer codes), else the one Tally ledger whose name carries the code (as "Party name (10001TST)"). Type a ledger to set it; clear the box to go back to finding it by itself.</p>
-        <div class="row left"><button id="codesMatch" type="button">Read ledgers from Tally</button><span id="codesInfo" class="hint"></span></div>
+        <p class="hint">Each code gets its party ledger in this order: the ledger set or saved here (kept in Settings › Dealer codes), else the one Tally ledger whose name carries the code (as "Party name (10001TST)"). A ledger found in Tally is saved for later imports after each check. Type a ledger to set it; clear the box to go back to finding it by itself.</p>
+        <div class="row left"><button id="codesMatch" type="button">Read ledgers from Tally</button><button id="codesSave" type="button" class="secondary" hidden>Save found ledgers</button><span id="codesInfo" class="hint"></span></div>
         <div class="table-wrap codes-table"><table><thead><tr><th>Dealer code</th><th>Dealer name in the file</th><th class="num">Invoices</th><th>Party ledger in Tally</th><th>Found by</th></tr></thead><tbody id="codeRows"></tbody></table></div>
       </section>
     </div>
@@ -105,6 +105,7 @@
 </div>
 <datalist id="ledgerList"></datalist>
 <datalist id="typeList"></datalist>
+<datalist id="costCentreList"></datalist>
 
 <dialog id="postDialog" class="wide-dialog check-edge" aria-labelledby="postHead">
   <form method="dialog">
@@ -202,6 +203,7 @@
             <label class="field">CGST ledger<input id="cgstLedger" data-list="ledgerList" autocomplete="off"></label>
             <label class="field">SGST ledger<input id="sgstLedger" data-list="ledgerList" autocomplete="off"></label>
             <label class="field">Round off (up to 51 paise)<input id="roundLedger" data-list="ledgerList" autocomplete="off"></label>
+            <label class="field">Cost centre for the sales amount<input id="costCentre" data-list="costCentreList" autocomplete="off" placeholder="Empty: none"></label>
             <label class="check wide"><input type="checkbox" id="roundTotal"> <span>When the file has no round-off or total column, round the invoice total to whole rupees (the difference goes to the round-off ledger)</span></label>
           </div>
           <p class="hint">Ledgers for one GST rate, when they differ from the ones above (leave a box empty to use the one above):</p>
@@ -216,8 +218,9 @@
         </section>
         <section class="set-panel" data-panel="dealers" hidden>
           <h3>Dealer codes</h3>
-          <p class="hint">A party ledger set for a code. Codes with no row here are found by themselves (the Tally ledger whose name carries the code). Also set on the Dealer codes page.</p>
-          <div class="parties-wrap"><table><thead><tr><th>Dealer code</th><th>Tally ledger</th><th></th></tr></thead><tbody id="dealerRows"></tbody></table></div>
+          <p class="hint">A party ledger set for a code, or saved after Tally found it by the code in a ledger's name. Codes with no row here are found by themselves. Also set on the Dealer codes page. Each check still confirms the ledger is in Tally.</p>
+          <label class="check wide"><input type="checkbox" id="keepFound"> <span>Save the ledger found in Tally for each new dealer code, so later imports use it straight away.</span></label>
+          <div class="parties-wrap"><table><thead><tr><th>Dealer code</th><th>Tally ledger</th><th>How</th><th></th></tr></thead><tbody id="dealerRows"></tbody></table></div>
           <div class="add-row"><label class="field">Dealer code<input id="newCode" autocomplete="off" maxlength="40"></label><label class="field wide">Tally ledger<input id="newLedger" data-list="ledgerList" autocomplete="off"></label><button id="addDealer" type="button">Add</button></div>
         </section>
         <section class="set-panel" data-panel="people" hidden>

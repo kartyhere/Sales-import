@@ -3,7 +3,7 @@ Owner: Karthik (karty, IST). Electron Windows app, sibling of Purchase Import an
 ## What it does
 Co-dealer spare sales only (no Maruti, no accessories): invoice numbers starting with 16/RS (Settings › Voucher). Party = the ledger for the row's dealer code (set in Settings › Dealer codes or on the page, else the one Tally ledger whose name carries the code). Sales voucher (Accounting Invoice): party Dr total (bill-wise New Ref = invoice no.), sales Cr taxable (per GST rate), CGST + SGST or IGST Cr, round off ≤ 51 paise (karty). Voucher no. and reference = invoice no.; date = invoice date; narration "Counter Sales(Spare)".
 ## Tally rules (never break)
-- Reads pass `assertReadOnly` (Export only), ONE date per request. The one write is a new voucher (`assertCreateVouchersOnly`, one per request). Never alter, delete or create masters.
+- Reads pass `assertReadOnly` (Export only), ONE date per request; the one exception is the read of sales by invoice number (`SISalesByNumber`, only the vouchers carrying the given numbers, at most 400 days). It and the quick read of a date's sales are used only once proven against the full read (`readTally`, `quick.json`). The one write is a new voucher (`assertCreateVouchersOnly`, one per request). Never alter, delete or create masters.
 - Post only after the preview; a fresh check at Post must match it (`expect`), else nothing is posted.
 ## Privacy
 Never put real file values in code, tests, notes or commits: `test/fixtures.cjs` is made up. Party GSTINs are read from Tally for a check or post only, never stored.

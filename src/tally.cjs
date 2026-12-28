@@ -97,6 +97,10 @@ function collectionRequest(id, type, fetch, company) {
 }
 const companiesRequest = () => collectionRequest('PICompanyList', 'Company', 'Name', '');
 const ledgersRequest = (company) => collectionRequest('PILedgerList', 'Ledger', 'Name,Parent,IsBillWiseOn,IsCostCentresOn', company);
+// Sales Import 0.1.3 (karty, 28 Dec 2026: the check took long): the ledger list and the party ledgers' GST details in one
+// read of Tally's ledgers, where they were two.
+const ledgersGstRequest = (company) => collectionRequest('SILedgers', 'Ledger', 'Name,Parent,IsBillWiseOn,IsCostCentresOn,PartyGSTIN,GSTRegistrationType,LedStateName,StateName,'
+  + 'LedGSTRegDetails.GSTIN,LedGSTRegDetails.GSTRegistrationType,LedGSTRegDetails.State,LedGSTRegDetails.ApplicableFrom,LedMailingDetails.State', company);
 // 1.0.237: the GST details of the party ledgers (GSTIN, registration type, state), read when posting or fixing bills.
 // Old and new TallyPrime keep them in different places; both are asked for. Kept in memory for that run only.
 const partyGstRequest = (company) => collectionRequest('PIPartyGst', 'Ledger', 'Name,Parent,PartyGSTIN,GSTRegistrationType,LedStateName,StateName,'
@@ -124,13 +128,31 @@ function dayVouchersRequest(day, company) {
 // the types made under them), from that kind's own list, so Tally doesn't go through every voucher of the year as the
 // collection above does. Only used once a check has seen it give the same purchases and journals as that collection.
 function dayKindRequest(day, company, kind) {
-  const id = kind === 'journal' ? 'PIDayJournals' : 'PIDayPurchases';
+  const id = kind === 'journal' ? 'PIDayJournals' : kind === 'sales' ? 'SIDaySales' : 'PIDayPurchases';
+  const top = kind === 'journal' ? '$$VchTypeJournal' : kind === 'sales' ? '$$VchTypeSales' : '$$VchTypePurchase';
   const vars = `<SVFROMDATE TYPE="Date">${isoToTally(day)}</SVFROMDATE><SVTODATE TYPE="Date">${isoToTally(day)}</SVTODATE>`;
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>`
     + `<BODY><DESC>${staticVars(vars, company)}<TDL><TDLMESSAGE>`
-    + `<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>Vouchers : VoucherType</TYPE><CHILDOF>${kind === 'journal' ? '$$VchTypeJournal' : '$$VchTypePurchase'}</CHILDOF><BELONGSTO>Yes</BELONGSTO>`
+    + `<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>Vouchers : VoucherType</TYPE><CHILDOF>${top}</CHILDOF><BELONGSTO>Yes</BELONGSTO>`
     + `<FETCH>${VOUCHER_FETCH}</FETCH><FILTER>PIInDates</FILTER></COLLECTION>`
     + `<SYSTEM TYPE="Formulae" NAME="PIInDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM>`
+    + `</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+}
+// Sales Import 0.1.3 (karty, 28 Dec 2026: the invoice number is what matters, and posting one invoice took about two
+// minutes): the sales vouchers whose voucher number or reference is one of the given invoice numbers, on any date
+// between from and to, from Tally's own list of sales. A few numbers per request; Tally returns only the vouchers that
+// match. Numbers may hold letters, digits and / - . _ only (else null: the caller reads by date).
+const NUMBER_OK = /^[A-Za-z0-9/._-]{1,60}$/;
+function salesByNumberRequest(numbers, from, to, company) {
+  if (!numbers.length || numbers.some((n) => !NUMBER_OK.test(n))) return null;
+  const vars = `<SVFROMDATE TYPE="Date">${isoToTally(from)}</SVFROMDATE><SVTODATE TYPE="Date">${isoToTally(to)}</SVTODATE>`;
+  const any = numbers.map((n) => `$VoucherNumber = "${n}" OR $Reference = "${n}"`).join(' OR ');
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>SISalesByNumber</ID></HEADER>`
+    + `<BODY><DESC>${staticVars(vars, company)}<TDL><TDLMESSAGE>`
+    + `<COLLECTION NAME="SISalesByNumber" ISMODIFY="No"><TYPE>Vouchers : VoucherType</TYPE><CHILDOF>$$VchTypeSales</CHILDOF><BELONGSTO>Yes</BELONGSTO>`
+    + `<FETCH>${VOUCHER_FETCH}</FETCH><FILTER>SIInDates,SINumbers</FILTER></COLLECTION>`
+    + `<SYSTEM TYPE="Formulae" NAME="SIInDates">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate</SYSTEM>`
+    + `<SYSTEM TYPE="Formulae" NAME="SINumbers">${any}</SYSTEM>`
     + `</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
 }
 // Fallback when the collection is refused: the Day Book of that one date.
@@ -147,7 +169,11 @@ function assertReadOnly(xml) {
   if (/<\s*(IMPORTDATA|TALLYMESSAGE|ACTION)\b|ACTION\s*=|ISMODIFY\s*=\s*"yes"/i.test(xml)) throw new Error('Blocked: only read-only requests can be sent to Tally.');
   if (/<SVFROMDATE[^>]*>\s*(\d{8})\s*<\/SVFROMDATE>/i.test(xml)) {
     const from = /<SVFROMDATE[^>]*>\s*(\d{8})/i.exec(xml)[1], to = (/<SVTODATE[^>]*>\s*(\d{8})/i.exec(xml) || [])[1];
-    if (to !== from) throw new Error('Blocked: Tally is asked for one date at a time.');
+    // One date per request, so Tally is never asked for a long list of vouchers. The one exception (0.1.3): the read of
+    // sales by invoice number, which asks only for the vouchers carrying the given numbers, over at most 400 days.
+    const byNumber = /<ID>SISalesByNumber<\/ID>/.test(xml) && /<FILTER>SIInDates,SINumbers<\/FILTER>/.test(xml) && /NAME="SINumbers">\$VoucherNumber = "/.test(xml);
+    const days = to ? (Date.parse(tallyToIso(to)) - Date.parse(tallyToIso(from))) / 864e5 : NaN;
+    if (to !== from && !(byNumber && days >= 0 && days <= 400)) throw new Error('Blocked: Tally is asked for one date at a time.');
   }
   return xml;
 }
@@ -312,10 +338,29 @@ async function fetchDayQuick(settings, day, { tally = ask } = {}) {
   for (const kind of ['purchase', 'journal']) out.push(...readVouchers(await tally(s, dayKindRequest(day, s.company, kind))));
   return out.filter((v) => !v.date || v.date === day);
 }
+// Sales Import 0.1.3: one date's sales (Sales and the types made under it) by the quick read, from Tally's own list of
+// sales, so Tally doesn't go through every voucher of the year for each date.
+async function fetchDaySales(settings, day, { tally = ask } = {}) {
+  const s = connection(settings);
+  return readVouchers(await tally(s, dayKindRequest(day, s.company, 'sales'))).filter((v) => !v.date || v.date === day);
+}
+// The sales with these invoice numbers, BATCH numbers per request. Throws when a number can't be asked for this way.
+const BATCH = 40;
+async function fetchSalesByNumber(settings, numbers, from, to, { tally = ask } = {}) {
+  const s = connection(settings);
+  const list = [...new Set(numbers.map((n) => String(n || '').trim()).filter(Boolean))];
+  const out = []; const seen = new Set();
+  for (let i = 0; i < list.length; i += BATCH) {
+    const xml = salesByNumberRequest(list.slice(i, i + BATCH), from, to, s.company);
+    if (!xml) throw new Error('An invoice number has characters the number read cannot ask for.');
+    for (const v of readVouchers(await tally(s, xml))) { const k = v.guid || `${v.date}|${v.type}|${v.number}`; if (!seen.has(k)) { seen.add(k); out.push(v); } }
+  }
+  return out;
+}
 // A voucher type made under a kind (Purchase or Journal), as Tally's own lists put it.
 function isKindType(name, types, kind) {
   const by = new Map((types || []).map((t) => [ledgerKey(t.name), t]));
-  const top = kind === 'journal' ? 'JOURNAL' : 'PURCHASE';
+  const top = kind === 'journal' ? 'JOURNAL' : kind === 'sales' ? 'SALES' : 'PURCHASE';
   let k = ledgerKey(name);
   for (let i = 0; i < 10 && k; i += 1) {
     if (k === top) return true;
@@ -338,20 +383,23 @@ async function pickCompany(settings, { tally = ask } = {}) {
   if (!open.length) throw new Error('Tally has no company open.');
   throw new Error(`Tally has ${open.length} companies open (${open.join(', ')}). Type the one to post into in Settings › Tally.`);
 }
+// Company, ledgers (with the party ledgers' GST details, kept in memory only), voucher types and cost centres.
 async function readMasters(settings, { tally = ask } = {}) {
   const company = await pickCompany(settings, { tally });
   const s = { ...connection(settings), company };
-  const ledgers = readLedgers(await tally(s, ledgersRequest(company)));
+  const root = await tally(s, ledgersGstRequest(company));
+  const ledgers = readLedgers(root);
+  const partyGst = readPartyGst(root);
   const types = readVoucherTypes(await tally(s, voucherTypesRequest(company)));
   let costCentres = null;
   try { costCentres = readCostCentres(await tally(s, costCentresRequest(company))); } catch (e) { costCentres = null; }
-  return { company, ledgers, types, costCentres };
+  return { company, ledgers, types, partyGst, costCentres };
 }
 
 module.exports = {
   DEFAULTS, connection, xmlEscape, paise, ledgerKey, isoToTally, tallyToIso, parseXml, findAll,
-  companiesRequest, ledgersRequest, voucherTypesRequest, costCentresRequest, readCostCentres, dayVouchersRequest, dayKindRequest, dayBookRequest,
+  companiesRequest, ledgersRequest, ledgersGstRequest, voucherTypesRequest, costCentresRequest, readCostCentres, dayVouchersRequest, dayKindRequest, dayBookRequest, salesByNumberRequest,
   assertReadOnly, assertCreateVouchersOnly, assertAlterOneVoucher, send, ask, postXml, alterXml, readImportResponse, partyGstRequest, readPartyGst, readPartyGstFrom,
   readCompanies, readLedgers, readVoucherTypes, readVouchers, isPurchaseType,
-  testConnection, fetchDayVouchers, fetchDayQuick, isKindType, pickCompany, readMasters,
+  testConnection, fetchDayVouchers, fetchDayQuick, fetchDaySales, fetchSalesByNumber, isKindType, pickCompany, readMasters,
 };

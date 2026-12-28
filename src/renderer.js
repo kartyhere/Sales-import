@@ -8,7 +8,7 @@
   const paise = (p) => inr(p / 100);
   const dmy = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '–');
   const STATUS = { inTally: ['In Tally', 'ok'], ready: ['Ready', ''], toCheck: ['To check', 'attn'], posted: ['Posted', 'ok'], unchecked: ['Not checked', ''] };
-  const FROM = { set: 'Set for this code', tally: 'Code in the Tally ledger name' };
+  const FROM = { set: 'Set for this code', saved: 'Saved from Tally', tally: 'Code in the Tally ledger name' };
   const tickable = (r) => r.status === 'ready';
   const state = { info: null, settings: null, view: null, ticks: new Set(), masters: null, busy: false, plan: null, page: 'sales' };
 
@@ -222,7 +222,7 @@
   });
   $('check').addEventListener('click', async () => {
     busy(true); say('Checking with Tally…');
-    try { state.view = await api.check(); const ready = new Set(state.view.rows.filter(tickable).map((r) => r.key)); state.ticks = ready; say(`Checked. ${state.view.summary.ready.count} ready to post, ${state.view.summary.inTally.count} already in Tally, ${state.view.summary.toCheck.count} to check.`, 'ok'); }
+    try { state.view = await api.check(); const ready = new Set(state.view.rows.filter(tickable).map((r) => r.key)); state.ticks = ready; say(`Checked. ${state.view.summary.ready.count} ready to post, ${state.view.summary.inTally.count} already in Tally, ${state.view.summary.toCheck.count} to check.${state.view.savedCodes ? ` Saved the ledger found for ${state.view.savedCodes} dealer code${state.view.savedCodes === 1 ? '' : 's'}.` : ''}`, 'ok'); if (state.view.savedCodes) state.settings = await api.getSettings(); }
     catch (e) { say(e.message, 'bad'); } finally { $('progress').hidden = true; busy(false); render(); }
   });
   $('saveExcel').addEventListener('click', async () => { try { const r = await api.excel(); if (r) toast(`Saved ${r.saved}.`); } catch (e) { toast(e.message, true); } });
@@ -234,7 +234,7 @@
     $('postCards').innerHTML = fact('Company', p.company) + fact('Invoices', String(p.rows.length), p.dates.length ? `${dmy(p.dates[0])} to ${dmy(p.dates[p.dates.length - 1])}` : '') + fact('Total', `₹ ${paise(p.total)}`) + fact('Voucher type', p.types.join(', ') || '–');
     $('postSkipped').hidden = !p.skipped.length;
     $('postSkipped').textContent = p.skipped.length ? `${p.skipped.length} ticked invoice${p.skipped.length === 1 ? ' is' : 's are'} not ready any more and will not be posted: ${p.skipped.slice(0, 5).map((x) => `${x.invoiceNo || x.key}: ${x.why}`).join('; ')}${p.skipped.length > 5 ? '; …' : ''}` : '';
-    $('postRows').innerHTML = p.rows.length ? p.rows.map((r) => `<tr><td>${esc(dmy(r.voucher.date))}</td><td>${esc(r.invoiceNo)}</td><td>${esc(r.voucher.party)}<small class="from">${esc(r.code)}${r.voucher.billWise ? ' · bill by bill' : ''}</small></td><td class="debit-lines">${r.voucher.lines.map((l) => `${esc(l.ledger)} ${l.paise < 0 ? 'Dr' : 'Cr'} ${paise(Math.abs(l.paise))}`).join('<br>')}</td><td>${esc(r.voucher.voucherType)}${r.voucher.number ? ` · ${esc(r.voucher.number)}` : ''}</td><td class="num">${paise(r.voucher.total)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">Nothing to post.</td></tr>';
+    $('postRows').innerHTML = p.rows.length ? p.rows.map((r) => `<tr><td>${esc(dmy(r.voucher.date))}</td><td>${esc(r.invoiceNo)}</td><td>${esc(r.voucher.party)}<small class="from">${esc(r.code)}${r.voucher.billWise ? ' · bill by bill' : ''}</small></td><td class="debit-lines">${r.voucher.lines.map((l) => `${esc(l.ledger)} ${l.paise < 0 ? 'Dr' : 'Cr'} ${paise(Math.abs(l.paise))}${l.costCentre ? ` <small class="from">${esc(l.costCentre)}</small>` : ''}`).join('<br>')}</td><td>${esc(r.voucher.voucherType)}${r.voucher.number ? ` · ${esc(r.voucher.number)}` : ''}</td><td class="num">${paise(r.voucher.total)}</td></tr>`).join('') : '<tr><td colspan="6" class="empty">Nothing to post.</td></tr>';
     $('backupRow').hidden = !!p.backupConfirmed; $('backupOk').checked = !!p.backupConfirmed;
     $('postGo').disabled = !p.rows.length;
     $('postError').textContent = '';
@@ -274,8 +274,15 @@
     const codes = state.view ? state.view.codes : [];
     $('codeRows').innerHTML = codes.length ? codes.map((c) => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.name || '–')}</td><td class="num">${c.invoices}</td><td><input class="party-input${c.ledger ? '' : ' bad'}" data-list="ledgerList" data-code="${esc(c.code)}" value="${esc(c.ledger)}" placeholder="Type the Tally ledger" aria-label="Party ledger for dealer code ${esc(c.code)}"></td><td class="hint">${esc(FROM[c.from] || 'Not found')}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Upload the sales Excel first.</td></tr>';
     const missing = codes.filter((c) => !c.ledger).length;
+    const unsaved = codes.filter((c) => c.from === 'tally').length;
+    $('codesSave').hidden = !unsaved;
+    $('codesSave').textContent = `Save ${unsaved} found ledger${unsaved === 1 ? '' : 's'}`;
     $('codesInfo').textContent = codes.length ? `${codes.length} code${codes.length === 1 ? '' : 's'}${missing ? `, ${missing} without a ledger` : ', all with a ledger'}.${state.masters ? '' : ' Read the ledgers from Tally to find codes in ledger names.'}` : '';
   }
+  $('codesSave').addEventListener('click', async () => {
+    try { const r = await api.saveFound(); state.settings = r.settings; await load(true); toast(r.saved ? 'Saved. Later imports use these ledgers straight away.' : 'Check with Tally first, then save the ledgers it finds.'); }
+    catch (e) { toast(e.message, true); }
+  });
   $('codeRows').addEventListener('change', async (e) => { if (e.target.dataset.code !== undefined) await setLedger(e.target.dataset.code, e.target.value); });
   $('codesMatch').addEventListener('click', async () => { $('codesInfo').textContent = 'Reading…'; await loadMasters(false, true); await load(true); });
 
@@ -313,11 +320,12 @@
   }
   $('setNav').addEventListener('click', (e) => { const b = e.target.closest('[data-panel]'); if (b) showPanel(b.dataset.panel); });
   const rateRow = (r) => `<tr><td><input data-r="rate" value="${esc(r.rate)}" inputmode="decimal" autocomplete="off"></td>${['sales', 'salesIgst', 'cgst', 'sgst', 'igst'].map((k) => `<td><input data-r="${k}" data-list="ledgerList" value="${esc(r[k])}" autocomplete="off"></td>`).join('')}<td><button type="button" class="small secondary" data-remove>Remove</button></td></tr>`;
-  const dealerRow = (d) => `<tr><td class="code" data-d="code">${esc(d.code)}</td><td><input data-d="ledger" data-list="ledgerList" value="${esc(d.ledger)}" autocomplete="off" aria-label="Ledger for ${esc(d.code)}"></td><td><button type="button" class="small secondary" data-remove>Remove</button></td></tr>`;
+  const dealerRow = (d) => `<tr data-from="${d.from === 'found' ? 'found' : 'set'}"><td class="code" data-d="code">${esc(d.code)}</td><td><input data-d="ledger" data-list="ledgerList" value="${esc(d.ledger)}" data-was="${esc(d.ledger)}" autocomplete="off" aria-label="Ledger for ${esc(d.code)}"></td><td class="hint">${d.from === 'found' ? 'Saved from Tally' : 'Set'}</td><td><button type="button" class="small secondary" data-remove>Remove</button></td></tr>`;
   function fillSettings() {
     const s = state.settings;
     $('host').value = s.tally.host; $('port').value = s.tally.port; $('company').value = s.tally.company;
     $('voucherType').value = s.voucherType; $('numbering').value = s.numbering; $('prefix').value = s.prefix; $('homeState').value = s.homeState;
+    $('costCentre').value = s.costCentre;
     $('narration').value = s.narration; $('sendPartyGst').checked = s.sendPartyGst; $('taxMode').value = s.taxMode; $('roundTotal').checked = s.roundTotal;
     for (const id of LEDGER_IDS) $(id).value = s[id];
     $('rateRows').innerHTML = s.rates.map(rateRow).join('');
@@ -325,6 +333,7 @@
     const u = state.view && state.view.upload;
     $('columnsSeen').textContent = u && u.columns ? `In ${u.fileName}: ${Object.entries(u.columns).map(([k, at]) => `${(state.info.fields.find((f) => f.key === k) || {}).label || k} in column ${at}`).join(', ')}.` : '';
     $('dealerRows').innerHTML = s.dealers.map(dealerRow).join('');
+    $('keepFound').checked = s.keepFound;
   }
   function readSettings() {
     const columns = {};
@@ -332,11 +341,14 @@
     return {
       tally: { host: $('host').value, port: $('port').value, company: $('company').value },
       voucherType: $('voucherType').value, numbering: $('numbering').value, prefix: $('prefix').value, homeState: $('homeState').value,
+      costCentre: $('costCentre').value,
       narration: $('narration').value, sendPartyGst: $('sendPartyGst').checked, taxMode: $('taxMode').value, roundTotal: $('roundTotal').checked,
       ...Object.fromEntries(LEDGER_IDS.map((id) => [id, $(id).value])),
       rates: [...$('rateRows').querySelectorAll('tr')].map((tr) => Object.fromEntries([...tr.querySelectorAll('[data-r]')].map((i) => [i.dataset.r, i.value]))).filter((r) => String(r.rate).trim()),
       columns,
-      dealers: [...$('dealerRows').querySelectorAll('tr')].map((tr) => ({ code: tr.querySelector('[data-d="code"]').textContent, ledger: tr.querySelector('[data-d="ledger"]').value })),
+      keepFound: $('keepFound').checked,
+      // A saved ledger typed over here becomes one set for the code.
+      dealers: [...$('dealerRows').querySelectorAll('tr')].map((tr) => { const l = tr.querySelector('[data-d="ledger"]'); return { code: tr.querySelector('[data-d="code"]').textContent, ledger: l.value, from: tr.dataset.from === 'found' && l.value === l.dataset.was ? 'found' : 'set' }; }),
     };
   }
   $('addRate').addEventListener('click', () => $('rateRows').insertAdjacentHTML('beforeend', rateRow({ rate: '', sales: '', salesIgst: '', cgst: '', sgst: '', igst: '' })));
@@ -357,6 +369,9 @@
     for (const l of list) { const n = l.name.toUpperCase(); if (!q || n.startsWith(q)) starts.push(l); else if (n.includes(q)) has.push(l); if (starts.length >= 60) break; }
     $('ledgerList').innerHTML = starts.concat(has).slice(0, 60).map((l) => `<option value="${esc(l.name)}">${esc(l.group)}</option>`).join('');
   }
+  // A box's suggestions hang on it only while it has the cursor (as Purchase Import): 0.1.3, they never showed before.
+  document.addEventListener('focusin', (e) => { const t = e.target; if (t && t.dataset && t.dataset.list) t.setAttribute('list', t.dataset.list); });
+  document.addEventListener('focusout', (e) => { const t = e.target; if (t && t.dataset && t.dataset.list) t.removeAttribute('list'); });
   let suggestTimer = null;
   document.addEventListener('focusin', (e) => { const t = e.target; if (t && t.dataset && t.dataset.list === 'ledgerList') { needMasters(); suggestLedgers(t); } });
   document.addEventListener('input', (e) => { const t = e.target; if (t && t.dataset && t.dataset.list === 'ledgerList') { clearTimeout(suggestTimer); suggestTimer = setTimeout(() => suggestLedgers(t), 80); } });
@@ -366,6 +381,7 @@
       state.masters = m;
       if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.list === 'ledgerList') suggestLedgers(document.activeElement);
       $('typeList').innerHTML = m.types.map((x) => `<option value="${esc(x)}"></option>`).join('');
+      $('costCentreList').innerHTML = (m.costCentres || []).slice(0, 300).map((x) => `<option value="${esc(x)}"></option>`).join('');
       if (!quiet) $('tallyResult').textContent = `${m.company}: ${m.ledgers.length} ledgers, ${m.types.length} sales voucher types. They now show as suggestions under the boxes.`;
     } catch (e) { if (!quiet) { $('tallyResult').textContent = e.message; $('codesInfo').textContent = e.message; } }
   }
@@ -392,6 +408,32 @@
   $('setNav').addEventListener('click', (e) => { const b = e.target.closest('[data-panel="people"]'); if (b) { $('peopleMsg').textContent = ''; drawPeople(); } });
   $('signOut').addEventListener('click', () => api.signOut());
   api.onSession((p) => { $('whoName').textContent = p.name; });
+
+  // ---------- scrolling (0.1.3, karty 28 Dec 2026: the page kept getting stuck, as in the other apps) ----------
+  // Only the page (.view) scrolls; the wheel over the top bar or the space around a table did nothing, and a table kept
+  // the wheel once it reached its end. Now the wheel anywhere on the page scrolls the page. Over a table, scrolling down
+  // first brings the whole table into view, then scrolls the table; at its top or bottom the page carries on. As
+  // Purchase Import (BOH 1.0.238) and Bank Receipt Check 0.23.1.
+  function pageWheel(area, pageOf, tables) {
+    const can = (el, down) => (down ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0);
+    area.addEventListener('wheel', (e) => {
+      if (!e.deltaY || e.ctrlKey || e.defaultPrevented) return;
+      const page = pageOf(); if (!page) return;
+      const down = e.deltaY > 0;
+      if (!can(page, down)) return;
+      if (page.contains(e.target)) {
+        const table = e.target.closest(tables);
+        if (!table) return; // the page scrolls by itself here
+        const hidden = down && table.getBoundingClientRect().bottom > page.getBoundingClientRect().bottom + 1;
+        if (!hidden && can(table, down)) return;
+      }
+      e.preventDefault();
+      const dy = e.deltaMode === 1 ? e.deltaY * 18 : e.deltaMode === 2 ? e.deltaY * page.clientHeight : e.deltaY;
+      page.scrollBy({ top: dy });
+    }, { passive: false });
+  }
+  pageWheel(document.querySelector('.main'), () => [...document.querySelectorAll('.main > .view')].find((v) => !v.hidden) || null, '.table-wrap');
+  pageWheel($('postDialog'), () => $('postDialog').querySelector('form'), '.post-table');
 
   // ---------- keys ----------
   document.addEventListener('keydown', (e) => {

@@ -52,11 +52,28 @@ function createFake({ company = 'TEST MOTORS 2026-27', ledgers, types, vouchers 
     }
     Tally.assertReadOnly(xml);
     const id = (/<ID>([^<]+)<\/ID>/.exec(xml) || [])[1];
+    (state.asked ||= []).push(id);
     if (id === 'PICompanyList') return `<ENVELOPE><BODY><DATA><COLLECTION><COMPANY NAME="${x(state.company)}"/></COLLECTION></DATA></BODY></ENVELOPE>`;
     if (id === 'PILedgerList') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.ledgers.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT><ISBILLWISEON>${l.billWise ? 'Yes' : 'No'}</ISBILLWISEON><ISCOSTCENTRESON>${l.costCentres ? 'Yes' : 'No'}</ISCOSTCENTRESON></LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
     if (id === 'PIPartyGst') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.ledgers.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT>${l.gstin ? `<LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><GSTIN>${x(l.gstin)}</GSTIN></LEDGSTREGDETAILS.LIST>` : ''}${l.state ? `<LEDMAILINGDETAILS.LIST><STATE>${x(l.state)}</STATE></LEDMAILINGDETAILS.LIST>` : ''}</LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
     if (id === 'PICostCentres') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.costCentres.map((c) => `<COSTCENTRE NAME="${x(c)}"><CATEGORY>Primary Cost Category</CATEGORY></COSTCENTRE>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
     if (id === 'PIVoucherTypes') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.types.map((t) => `<VOUCHERTYPE NAME="${x(t.name)}"><PARENT>${x(t.parent)}</PARENT></VOUCHERTYPE>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+    if (id === 'SILedgers') return `<ENVELOPE><BODY><DATA><COLLECTION>${state.ledgers.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.group)}</PARENT><ISBILLWISEON>${l.billWise ? 'Yes' : 'No'}</ISBILLWISEON><ISCOSTCENTRESON>${l.costCentres ? 'Yes' : 'No'}</ISCOSTCENTRESON>${l.gstin ? `<LEDGSTREGDETAILS.LIST><APPLICABLEFROM>20170701</APPLICABLEFROM><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><GSTIN>${x(l.gstin)}</GSTIN></LEDGSTREGDETAILS.LIST>` : ''}${l.state ? `<LEDMAILINGDETAILS.LIST><STATE>${x(l.state)}</STATE></LEDMAILINGDETAILS.LIST>` : ''}</LEDGER>`).join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+    if (id === 'SIDaySales') {
+      if (state.noQuick) return '<ENVELOPE><HEADER><STATUS>0</STATUS></HEADER><BODY><DATA>Unknown request</DATA></BODY></ENVELOPE>';
+      const day = Tally.tallyToIso(/<SVFROMDATE[^>]*>(\d{8})/.exec(xml)[1]);
+      const list = (state.vouchers[day] || []).filter((v) => Tally.isKindType(/<VOUCHERTYPENAME>([^<]*)</.exec(v)[1], state.types, 'sales') && !(state.hideFromQuick && v.includes(`<VOUCHERNUMBER>${state.hideFromQuick}<`)));
+      return `<ENVELOPE><BODY><DATA><COLLECTION>${list.join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+    }
+    if (id === 'SISalesByNumber') {
+      if (state.noNumbers) return '<ENVELOPE><HEADER><STATUS>0</STATUS></HEADER><BODY><DATA>Unknown request</DATA></BODY></ENVELOPE>';
+      const from = Tally.tallyToIso(/<SVFROMDATE[^>]*>(\d{8})/.exec(xml)[1]), to = Tally.tallyToIso(/<SVTODATE[^>]*>(\d{8})/.exec(xml)[1]);
+      const want = new Set([...xml.matchAll(/\$VoucherNumber = "([^"]+)"/g)].map((m) => m[1].toUpperCase()));
+      const tag = (v, t) => ((new RegExp(`<${t}>([^<]*)</${t}>`).exec(v) || [])[1] || '').toUpperCase();
+      const list = Object.entries(state.vouchers).filter(([d]) => d >= from && d <= to).flatMap(([, vs]) => vs)
+        .filter((v) => Tally.isKindType(/<VOUCHERTYPENAME>([^<]*)</.exec(v)[1], state.types, 'sales') && (want.has(tag(v, 'VOUCHERNUMBER')) || want.has(tag(v, 'REFERENCE'))));
+      return `<ENVELOPE><BODY><DATA><COLLECTION>${list.join('')}</COLLECTION></DATA></BODY></ENVELOPE>`;
+    }
     if (id === 'PIDayPurchases' || id === 'PIDayJournals') {
       if (state.noQuick) return '<ENVELOPE><HEADER><STATUS>0</STATUS></HEADER><BODY><DATA>Unknown request</DATA></BODY></ENVELOPE>';
       const day = Tally.tallyToIso(/<SVFROMDATE[^>]*>(\d{8})/.exec(xml)[1]);
@@ -89,9 +106,9 @@ function createFake({ company = 'TEST MOTORS 2026-27', ledgers, types, vouchers 
     return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
   }
   // A voucher already in Tally, as a test sets it up.
-  const voucher = ({ date, type = 'Purchase', number = '', reference = '', party, amount, narration = '' }) =>
+  const voucher = ({ date, type = 'Purchase', number = '', reference = '', party, amount, narration = '', bill = '' }) =>
     `<VOUCHER VCHTYPE="${x(type)}"><DATE>${Tally.isoToTally(date)}</DATE><VOUCHERTYPENAME>${x(type)}</VOUCHERTYPENAME><VOUCHERNUMBER>${x(number)}</VOUCHERNUMBER><REFERENCE>${x(reference)}</REFERENCE><PARTYLEDGERNAME>${x(party)}</PARTYLEDGERNAME><NARRATION>${x(narration)}</NARRATION>`
-    + `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${x(party)}</LEDGERNAME><AMOUNT>${amount.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST><ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase</LEDGERNAME><AMOUNT>-${amount.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>`;
+    + `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${x(party)}</LEDGERNAME><AMOUNT>${amount.toFixed(2)}</AMOUNT>${bill ? `<BILLALLOCATIONS.LIST><NAME>${x(bill)}</NAME></BILLALLOCATIONS.LIST>` : ''}</ALLLEDGERENTRIES.LIST><ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase</LEDGERNAME><AMOUNT>-${amount.toFixed(2)}</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>`;
   return { state, answer, tally, send, listen, voucher };
 }
 module.exports = { createFake };
