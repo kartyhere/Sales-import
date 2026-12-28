@@ -9,6 +9,6 @@ Posts co-dealer spare sales into Tally Prime as sales vouchers.
 
 Settings hold the Tally connection, voucher type, ledgers, the file's column headings and who can sign in.
 
-Download the .exe from the [Releases](https://github.com/kartyhere/Sales-import/releases) page. A new version is built there by pushing a tag such as `v0.1.3` (see `.github/workflows/release.yml`).
+Download the .exe from the [Releases](https://github.com/kartyhere/Sales-import/releases) page. A new version gets its own Release when `package.json` has a new version and it is pushed to main (see `.github/workflows/release.yml`).
 
 Build it yourself: `npm ci`, then `npm run dist:win`.

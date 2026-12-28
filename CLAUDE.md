@@ -10,4 +10,4 @@ Never put real file values in code, tests, notes or commits: `test/fixtures.cjs`
 ## Map
 `sales.cjs` reads the file (headings by usual names or Settings › Columns) · `settings.cjs` · `plan.cjs` party by code, voucher, XML, duplicate check, post · `store.cjs` JSON files under userData · `controller.cjs` the handlers (no Electron) · `main.cjs` windows, sign-in, IPC · `renderer.js` page.
 ## Release
-Bump `package.json`, add to `CHANGES.md`, run `npm test` and the window test (`npm run smoke` under xvfb). Release only after karty says so: push the tag `v<version>`, and GitHub Actions builds the .exe and attaches it to a Release (public repo kartyhere/Sales-import).
+Bump `package.json`, add to `CHANGES.md`, run `npm test` and the window test (`npm run smoke` under xvfb). Release only after karty says so: bump the version and push to main; GitHub Actions builds the .exe and makes Release v<version> with it (public repo kartyhere/Sales-import).
