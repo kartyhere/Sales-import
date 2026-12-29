@@ -29,6 +29,7 @@ jobs:
         run: npx electron-builder --win portable --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: Sales-Import-exe
           path: dist/*.exe
           if-no-files-found: error
