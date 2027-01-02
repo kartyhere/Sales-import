@@ -6,6 +6,8 @@
 - A sale already in Tally under the register's number (RS/…, entered by hand) is found too.
 - GST rates (karty: no ledger is guessed): the ledgers in Settings › Ledgers are for one rate (18% unless set). A bill at any other rate needs that rate's own ledgers, set under Ledgers needed on the page or in Settings › Ledgers; until then it waits To check.
 - The round off is what the total leaves over taxable and GST (at most 51 paise); the register's Rounded Off Amount is not posted, since it can read 0.00 on a bill whose total is a few paise off.
+- Only rows with a serial number in Srl. are bills (karty, 2 Jan 2027: the register is a PDF forced into Excel). Dealer Name & City lines, page text and raw data rows are left out and never added up; a bill number with no serial, or a serial with no bill number, is listed and warned about.
+- The counts and totals are checked: in each part of the register, up to its Total row, the serial numbers must run without a gap or a repeat, and the bills read must add up to the Total row (basic, discount, each tax column, round off, total); a total at the bottom of the file after the parts' own totals is checked against every bill. Anything off shows in red after the upload.
 - A tax register amount in any other column (labour, TCS, cess…) holds the bill To check. A bill written twice in the register waits To check.
 
 # 0.1.6 — no party GST read (28 Dec 2026)

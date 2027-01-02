@@ -45,7 +45,7 @@ test('warehouse Excel, then the tax register: matched, register-only and warehou
   let v = await call('import:get');
   assert.ok(v.needRegister); assert.ok(v.rows.every((r) => /Upload the tax register/.test(r.reason)));
   const up = await call('register:open');
-  assert.equal(up.bills, 5); assert.equal(up.others, 1);
+  assert.equal(up.bills, 5); assert.equal(up.others, 1); assert.deepEqual(up.warnings, []);
   assert.deepEqual(up.counts, { matched: 3, differ: 1, registerOnly: 2, warehouseOnly: 1 });
   v = await call('import:check');
   const st = () => Object.fromEntries(v.rows.map((r) => [r.invoice.invoiceNo, r.status]));

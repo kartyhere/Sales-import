@@ -83,6 +83,7 @@ async function run() {
   await click('openFile'); await until("/Next: upload the tax register/.test(document.getElementById('registerNote').textContent)"); await shot('10-needs-register');
   await click('openRegister'); await until("/3 matched, 2 only in the tax register, 1 only in the warehouse Excel/.test(document.getElementById('message').textContent)");
   assert.match(await js("document.getElementById('registerNote').textContent"), /3 bills in both files, 1 of them with other figures/);
+  assert.ok(await js("document.getElementById('registerWarn').hidden"), 'the made-up register adds up');
   await click('check'); await until("/^Checked\\./.test(document.getElementById('message').textContent)");
   await until("!document.getElementById('ratesPanel').hidden && /28%/.test(document.getElementById('ratesRows').textContent)"); await shot('11-register-checked');
   await js("document.getElementById('showStatus').value='src:register'; document.getElementById('showStatus').dispatchEvent(new Event('change'))");

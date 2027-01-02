@@ -57,22 +57,71 @@ const matchKey = (no) => norm(withoutCode(no));
 function readSheet(aoa, { prefix = X.DEFAULT_PREFIX } = {}) {
   const { series } = seriesOf(prefix);
   let head = null, headings = 0, blank = 0, period = null, bestSeen = [];
-  const rows = [], skipped = [], others = [];
+  const rows = [], skipped = [], others = [], warnings = [];
+  // 0.1.7 (karty, 2 Jan 2027): the register is a PDF forced into Excel, with other lines between the bills. Only a row with
+  // a serial number in Srl. is a bill; every other row is left out and not added up. Each part of the register, up to its
+  // Total row, is then checked: its serial numbers run without a gap or a repeat, and its bills add up to its Total row.
+  let part = null;
+  const newPart = (i) => ({ from: i + 1, serials: [], sums: {}, bills: 0 });
+  const all = { sums: {}, bills: 0 };
+  const add = (key, v) => { if (Number.isFinite(v)) { part.sums[key] = round2((part.sums[key] || 0) + v); all.sums[key] = round2((all.sums[key] || 0) + v); } };
+  const columnsOf = () => [['basic', 'Taxable Part Basic'], ['discount', 'Taxable Part Discount'], ['taxable', 'Taxable'], ['roundOff', 'Rounded Off Amount'], ['total', 'Total Bill Amount']].filter(([k]) => head.found[k] !== undefined).map(([k, label]) => ({ key: k, at: head.found[k], label })).concat(head.taxes.map((t) => ({ key: `tax${t.at}`, at: t.at, label: `${t.kind} @ ${t.rate}%` })));
+  function closePart(totalRow, i) {
+    if (!part || (!part.serials.length && !totalRow)) { part = null; return; }
+    // A Total row with no bills above it since the last Total row: the grand total of the whole file (karty: the total at
+    // the bottom of the file), checked against every bill read.
+    const grand = totalRow && !part.bills && all.bills > 0;
+    const sums = grand ? all.sums : part.sums, count = grand ? all.bills : part.bills;
+    const where = grand ? 'The file\'s total at the bottom' : `Tax register rows ${part.from} to ${i + 1}`;
+    const ser = part.serials.slice().sort((a, b) => a - b);
+    if (ser.length) {
+      const twice = ser.filter((n, k) => k && n === ser[k - 1]);
+      const have = new Set(ser), missing = [];
+      for (let n = ser[0]; n <= ser[ser.length - 1] && missing.length < 10; n += 1) if (!have.has(n)) missing.push(n);
+      if (twice.length || missing.length) warnings.push(`${where}: serial numbers ${ser[0]} to ${ser[ser.length - 1]}, but ${ser.length} bill row${ser.length === 1 ? '' : 's'}${missing.length ? `; missing ${missing.join(', ')}` : ''}${twice.length ? `; twice ${[...new Set(twice)].join(', ')}` : ''}. A bill may have been lost or split in the file.`);
+    }
+    if (totalRow) {
+      for (const c of columnsOf()) {
+        const inFile = amount(totalRow[c.at]);
+        if (!Number.isFinite(inFile)) continue;
+        const got = sums[c.key] || 0;
+        if (Math.abs(round2(inFile) - got) > 0.01) warnings.push(`${where}: the Total row's ${c.label} is ${money(inFile)}, but the ${count} bill${count === 1 ? '' : 's'} read add up to ${money(got)}.`);
+      }
+    } else if (part.serials.length) warnings.push(`${where}: no Total row after these bills, so their totals could not be checked.`);
+    part = null;
+  }
   (aoa || []).forEach((row, i) => {
     const h = headingAt(row);
-    if (h.ok) { if (head) headings += 1; else period = X.periodFrom(aoa.slice(0, i)); head = h; return; }
+    if (h.ok) { if (head) headings += 1; else period = X.periodFrom(aoa.slice(0, i)); head = h; if (!part) part = newPart(i); return; }
     if (!head) { const n = (row || []).filter((c) => text(c)).length; if (n > bestSeen.length) bestSeen = (row || []).map(text).filter(Boolean); return; }
     const filled = (row || []).filter((v) => text(v));
     if (!filled.length) { blank += 1; return; }
+    if (!part) part = newPart(i);
     const get = (k) => (head.found[k] === undefined ? '' : row[head.found[k]]);
     const no = text(get('billNo')).split(/\s+/)[0] || '';
     const first = text(row[0]);
-    // The Total: row, page titles, "Dealer Name & City" lines: no bill number.
-    if (!no || !/\d/.test(no) || /^total/i.test(first)) {
+    const says = filled.map(text).join(' | ').slice(0, 120);
+    // The Total row closes a part of the register.
+    if (/^total/i.test(first) || filled.some((v) => /^total\s*:?$/i.test(text(v)))) { skipped.push({ row: i + 1, invoiceNo: '', why: 'The register\'s Total row (checked against the bills above it).' }); closePart(row, i); return; }
+    // A bill row has a serial number in Srl. (when the register has that column): page text, "Dealer Name & City"
+    // lines and other stray rows are left out and never added up.
+    if (head.found.srl !== undefined) {
+      const sv = get('srl'), sn = typeof sv === 'number' ? sv : /^\d+(\.0+)?$/.test(text(sv)) ? Number(text(sv)) : NaN;
+      if (!(Number.isInteger(sn) && sn > 0)) {
+        if (no && /\d/.test(no)) { skipped.push({ row: i + 1, invoiceNo: no.slice(0, 60), why: `A bill number with no serial number in Srl., so it is left out: ${says}` }); warnings.push(`Tax register row ${i + 1}: ${no.slice(0, 60)} has no serial number in Srl. and was left out. Look at it in the file.`); }
+        else skipped.push({ row: i + 1, invoiceNo: '', why: `No serial number in Srl. (not a bill): ${says}` });
+        return;
+      }
+      part.serials.push(sn);
+      if (!no || !/\d/.test(no)) { skipped.push({ row: i + 1, invoiceNo: '', why: `Serial ${sn} but no bill number: ${says}` }); warnings.push(`Tax register row ${i + 1}: serial ${sn} has no bill number, so that bill was not read. Look at it in the file.`); return; }
+    } else if (!no || !/\d/.test(no)) {
       const figures = filled.filter((v) => Number.isFinite(amount(v))).length;
-      skipped.push({ row: i + 1, invoiceNo: '', why: /^total/i.test(first) || filled.some((v) => /^total\s*:?$/i.test(text(v))) ? 'The register\'s Total row.' : figures ? `No bill number; the row has ${figures} figure${figures === 1 ? '' : 's'}: ${filled.map(text).join(' | ').slice(0, 120)}` : `No bill number (page text): ${filled.map(text).join(' | ').slice(0, 120)}` });
+      skipped.push({ row: i + 1, invoiceNo: '', why: figures ? `No bill number; the row has ${figures} figure${figures === 1 ? '' : 's'}: ${says}` : `No bill number (page text): ${says}` });
       return;
     }
+    // Every bill row counts toward its part's Total row, whatever its series.
+    part.bills += 1; all.bills += 1;
+    for (const c of columnsOf()) add(c.key, amount(row[c.at]));
     if (series && !hasPrefix(no, series)) { others.push({ row: i + 1, invoiceNo: no.slice(0, 60) }); return; }
     const problems = [];
     const date = isoDate(get('billDate'));
@@ -90,7 +139,8 @@ function readSheet(aoa, { prefix = X.DEFAULT_PREFIX } = {}) {
     const extra = head.others.map((o) => ({ name: o.name, value: amount(row[o.at]) })).filter((o) => Number.isFinite(o.value) && o.value !== 0 && !COLS.srl.includes(squash(o.name)));
     rows.push({ row: i + 1, billNo: no.slice(0, 60), date, party: text(get('party')).slice(0, 120), billType: text(get('billType')).slice(0, 20), basic: Number.isFinite(basic) ? round2(basic) : null, discount: Number.isFinite(disc) ? round2(disc) : 0, taxable, taxes, extra, fileRound, total: Number.isFinite(total) ? round2(total) : null, problems });
   });
-  return { found: !!head, period, rows, skipped, others, headings: head ? [] : bestSeen.slice(0, 30), repeatedHeadings: headings, blankRows: blank, taxColumns: head ? head.taxes.map((t) => `${t.kind} @ ${t.rate}%`) : [] };
+  if (head) closePart(null, (aoa || []).length - 1);
+  return { found: !!head, period, rows, skipped, others, warnings, headings: head ? [] : bestSeen.slice(0, 30), repeatedHeadings: headings, blankRows: blank, taxColumns: head ? head.taxes.map((t) => `${t.kind} @ ${t.rate}%`) : [] };
 }
 
 // The register's bills from its rows: one row per bill; a bill on more than one row is added up and waits To check.

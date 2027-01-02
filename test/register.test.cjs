@@ -30,6 +30,7 @@ test('reads the tax register by its headings: rates from the tax columns, Total 
   assert.deepEqual(nine.rates.map((r) => [r.kind, r.rate, r.cgst]), [['local', 28, 140]]);
   assert.equal(ten.taxable, 1399.95); assert.equal(ten.total, 1652); assert.equal(ten.fileRound, 0);
   assert.ok(b.bills.every((x) => !x.problems.length), JSON.stringify(b.bills.map((x) => x.problems)));
+  assert.deepEqual(b.warnings, []);
   assert.throws(() => R.readBook([{ name: 'W', aoa: dmsSheet() }]), /not the tax register/);
 });
 
@@ -85,4 +86,39 @@ test('already in Tally under the register number (entered by hand) is found', ()
   assert.equal(P.findInTally(inv, [hand], 'Test Codealer One (10001TST)').length, 1);
   assert.equal(R.matchKey('16/RS/26002001'), X.norm('RS/26002001'));
   assert.deepEqual(R.seriesOf('16/RS'), { code: '16/', series: 'RS' });
+});
+
+// karty (2 Jan 2027): the register is a PDF forced into Excel; only rows with a serial number in Srl. are bills, and each
+// part's count and Total row must agree with the bills read.
+test('messy register: rows without a serial are left out; serials and Total rows are checked per part', () => {
+  const H = ['Srl.', 'Bill Type', 'Bill Number', 'Bill Date', 'Party Name', 'Taxable Part Basic', 'Taxable Part Discount', 'CGST @ 9%', 'SGST @ 9%', 'Rounded Off Amount', 'Total Bill Amount'];
+  const bill = (n, no, basic, cg, total) => [String(n), 'RSI', no, '20/12/2026', 'TEST CODEALER ONE', basic, '0.00', cg, cg, '0.00', total];
+  const aoa = [
+    ['', '', '', '', '', 'COUNTER SALES TAX REGISTER'], ['From:20-DEC-26 To:21-DEC-26'], H,
+    ['Dealer Name & City', '', '', '', '', '', '', '', '', '', ''],
+    bill(1, 'RS/2700001', '100.00', '9.00', '118.00'),
+    ['', '', '', '', 'raw text 12 34', '55.00', '', '', '', '', ''],          // raw data, no serial: left out, not added up
+    ['Location', '', '', '', '', '', '', '', '', '', ''],
+    bill(2, 'RS/2700002', '200.00', '18.00', '236.00'),
+    ['Total:', '', '', '', '', '300.00', '0.00', '27.00', '27.00', '0.00', '354.00'],
+    ['Dealer Name & City : TEST TOWN'], H,                                       // a second part, numbered from 1 again
+    bill(1, 'RS/2700003', '100.00', '9.00', '118.00'),
+    bill(3, 'RS/2700005', '100.00', '9.00', '118.00'),                           // serial 2 lost in the file
+    ['', 'RSI', 'RS/2700006', '21/12/2026', 'TEST CODEALER ONE', '50.00', '0.00', '4.50', '4.50', '0.00', '59.00'], // bill number, no serial
+    ['Total:', '', '', '', '', '300.00', '0.00', '27.00', '27.00', '0.00', '354.00'],
+  ];
+  const b = R.readBook([{ name: 'R', aoa }], { prefix: '16/RS' });
+  assert.deepEqual(b.bills.map((x) => x.billNo), ['RS/2700001', 'RS/2700002', 'RS/2700003', 'RS/2700005']);
+  assert.ok(b.skipped.some((x) => /No serial number in Srl\. \(not a bill\): raw text/.test(x.why)));
+  assert.equal(b.warnings.length, 6, b.warnings.join('\n'));
+  assert.match(b.warnings[0], /row 14: RS\/2700006 has no serial number in Srl\. and was left out/);
+  assert.match(b.warnings[1], /rows 10 to 15: serial numbers 1 to 3, but 2 bill rows; missing 2/);
+  assert.match(b.warnings[2], /rows 10 to 15: the Total row's Taxable Part Basic is 300\.00, but the 2 bills read add up to 200\.00/);
+  assert.match(b.warnings[3], /Total Bill Amount is 354\.00, but the 2 bills read add up to 236\.00/);
+  assert.ok(!b.warnings.some((w) => /rows 3 to 9/.test(w)), 'the first part adds up');
+  // A grand total at the bottom, after the parts' own totals, is checked against every bill read.
+  const good = aoa.slice(0, 9).concat([['Total:', '', '', '', '', '300.00', '0.00', '27.00', '27.00', '0.00', '354.00']]);
+  assert.deepEqual(R.readBook([{ name: 'R', aoa: good }]).warnings, []);
+  const off = aoa.slice(0, 9).concat([['Total:', '', '', '', '', '300.00', '0.00', '27.00', '27.00', '0.00', '400.00']]);
+  assert.deepEqual(R.readBook([{ name: 'R', aoa: off }]).warnings, ["The file's total at the bottom: the Total row's Total Bill Amount is 400.00, but the 2 bills read add up to 354.00."]);
 });

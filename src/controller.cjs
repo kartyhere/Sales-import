@@ -200,7 +200,7 @@ handle('register:open', async () => {
   const book = readRegisterFile(f, s);
   const upload = { fileName: path.basename(f).slice(0, 200), sheet: book.sheet, importedAt: new Date().toISOString(), rows: book.rows.length, bills: book.bills.length, period: book.period || null,
     skipped: book.skipped.slice(0, 300), skippedCount: book.skipped.length, others: book.others.length, othersSample: book.others.slice(0, 5).map((o) => o.invoiceNo), taxColumns: book.taxColumns,
-    repeatedHeadings: book.repeatedHeadings, blankRows: book.blankRows, series: R.seriesOf(s.prefix).series };
+    repeatedHeadings: book.repeatedHeadings, blankRows: book.blankRows, series: R.seriesOf(s.prefix).series, warnings: book.warnings.slice(0, 50), warningCount: book.warnings.length };
   data().addRegister(upload, book.bills);
   const now = invoicesNow(s);
   return { ...upload, counts: now.counts };

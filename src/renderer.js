@@ -240,6 +240,10 @@
     const v = state.view, r = v.register;
     const per = r && r.period ? `, period ${dmy(r.period.from)} to ${dmy(r.period.to)}` : '';
     $('registerInfo').textContent = r ? `Tax register ${r.fileName}, sheet ${r.sheet}: ${r.bills} bill${r.bills === 1 ? '' : 's'}${per}${r.taxColumns && r.taxColumns.length ? `, tax columns ${r.taxColumns.join(', ')}` : ''}.${r.others ? ` ${r.others} bill${r.others === 1 ? '' : 's'} of other series (not ${r.series}) left out.` : ''}` : '';
+    // The serial numbers and the Total rows against the bills read (karty, 2 Jan 2027).
+    const warn = $('registerWarn'), w = r && r.warnings ? r.warnings : [];
+    warn.hidden = !w.length;
+    warn.innerHTML = w.length ? `<strong>The tax register does not add up.</strong> ${w.slice(0, 8).map(esc).join(' ')}${r.warningCount > 8 ? ` And ${r.warningCount - 8} more.` : ''} Look at these rows in the file before posting: a bill may have been lost in the conversion.` : '';
     const note = $('registerNote');
     if (v.needRegister) { note.hidden = false; note.textContent = 'Next: upload the tax register for the same days. Its bills and tax are what go to Tally, so nothing can be posted before it is in.'; return; }
     if (!r || !r.counts) { note.hidden = true; return; }
@@ -272,7 +276,7 @@
       const r = await api.openRegister();
       if (!r) { say(''); return; }
       const c = r.counts || {};
-      say(`${r.fileName}: ${r.bills} bill${r.bills === 1 ? '' : 's'} read${r.period ? `, period ${dmy(r.period.from)} to ${dmy(r.period.to)}` : ''}. ${c.matched || 0} matched, ${c.registerOnly || 0} only in the tax register, ${c.warehouseOnly || 0} only in the warehouse Excel. Check with Tally next.`, 'ok');
+      say(`${r.fileName}: ${r.bills} bill${r.bills === 1 ? '' : 's'} read${r.period ? `, period ${dmy(r.period.from)} to ${dmy(r.period.to)}` : ''}. ${c.matched || 0} matched, ${c.registerOnly || 0} only in the tax register, ${c.warehouseOnly || 0} only in the warehouse Excel.${r.warningCount ? ` The counts or totals do not add up in ${r.warningCount} place${r.warningCount === 1 ? '' : 's'}: see the red note.` : ' The serial numbers and the Total row agree with the bills read.'} Check with Tally next.`, r.warningCount ? 'bad' : 'ok');
       await load();
     } catch (e) { say(e.message, 'bad'); } finally { busy(false); render(); }
   });
