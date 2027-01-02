@@ -1,3 +1,13 @@
+# 0.1.7 — the tax register (not released yet)
+- The tax register (karty, 2 Jan 2027): after the warehouse Excel, upload the COUNTER SALES TAX REGISTER for the same days (step 02). It is the original bill register, so its figures are what go to Tally: Taxable Part Basic less Taxable Part Discount, the CGST, SGST or IGST at each rate (one column per rate, read from headings such as "CGST @ 9%"), and Total Bill Amount. Its title rows and Total row are passed over; its period is read from "From: … To: …".
+- Matched by number without the warehouse's code: warehouse 16/RS/26002001 is tax register RS/26002001. A matched bill takes the register's figures and date, and the warehouse bill's dealer code for its party; where the warehouse figures or date differ, the note says so.
+- A bill only in the tax register goes to Tally too, as 16/RS/… like the others, with its party found by its Party Name (set on the Dealer codes page, or the one Tally ledger with that name, saved after a check). A bill only in the warehouse Excel posts from the warehouse figures. Either waits To check until you look it over and press Checked (or Mark shown as checked); then the usual check with Tally and the ledger check apply.
+- Nothing posts before the tax register is in (Settings › Voucher can turn this off). A new warehouse Excel clears the tax register.
+- A sale already in Tally under the register's number (RS/…, entered by hand) is found too.
+- GST rates (karty: no ledger is guessed): the ledgers in Settings › Ledgers are for one rate (18% unless set). A bill at any other rate needs that rate's own ledgers, set under Ledgers needed on the page or in Settings › Ledgers; until then it waits To check.
+- The round off is what the total leaves over taxable and GST (at most 51 paise); the register's Rounded Off Amount is not posted, since it can read 0.00 on a bill whose total is a few paise off.
+- A tax register amount in any other column (labour, TCS, cess…) holds the bill To check. A bill written twice in the register waits To check.
+
 # 0.1.6 — no party GST read (28 Dec 2026)
 - The party ledgers' GST details are no longer read from Tally (karty, 28 Dec 2026: only the ledger name and dealer code need to be right). A sale entered in Tally by hand carries no party GSTIN, state or place of supply on the voucher, and neither does one posted from here: Tally takes them from the party ledger. One request less on each check, and Settings no longer has "Send each party's GSTIN".
 - The check that compared the party ledger's GST state with the file's IGST or CGST + SGST is gone; the tax comes from the file's columns, or from Settings › Ledgers, Tax. A file with a single GST column posts CGST + SGST unless Tax is set to IGST only.

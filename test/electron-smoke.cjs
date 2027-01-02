@@ -6,12 +6,16 @@
 const { app } = require('electron');
 const path = require('node:path'), os = require('node:os'), fs = require('node:fs'), assert = require('node:assert');
 const XLSX = require('xlsx');
-const { salesSheet } = require('./fixtures.cjs'); const { createFake } = require('./fake-tally.cjs');
+const { salesSheet, dmsSheet, registerSheet } = require('./fixtures.cjs'); const { createFake } = require('./fake-tally.cjs');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'si-smoke-'));
 app.setPath('userData', path.join(dir, 'data'));
 const file = path.join(dir, 'TEST co-dealer spare sales.xlsx');
 { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(salesSheet()), 'Sales'); XLSX.writeFile(wb, file); }
 process.env.SI_TEST_FILE = file; process.env.SI_TEST_OUT = path.join(dir, 'out.xlsx');
+// 0.1.7: the tax register, and a warehouse Excel that matches it (uploaded over the first one at the end).
+const regFile = path.join(dir, 'TEST tax register.xlsx');
+{ const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(registerSheet()), 'Register'); XLSX.writeFile(wb, regFile); }
+process.env.SI_TEST_REGISTER = regFile;
 const fake = createFake({
   types: [{ name: 'Sales', parent: 'Sales' }, { name: 'Spare Sales', parent: 'Sales' }],
   ledgers: [
@@ -30,7 +34,7 @@ const click = (id) => js(`document.getElementById('${id}').click()`);
 let port;
 async function run() {
   await until("!document.body.classList.contains('booting')"); await shot('0-empty');
-  await js(`si.saveSettings(${JSON.stringify({ tally: { host: '127.0.0.1', port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off' })}).then(() => true)`);
+  await js(`si.saveSettings(${JSON.stringify({ tally: { host: '127.0.0.1', port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off', needRegister: false })}).then(() => true)`);
   wc.reload(); await wait(400); await until("document.readyState === 'complete' && !document.body.classList.contains('booting')");
   assert.equal(await js("document.getElementById('whoName').textContent"), process.env.LOGIN_TEST_USER || 'TEST USER');
   await click('openFile'); await until("/4 invoices read, period 01\\/12\\/2026 to 02\\/12\\/2026, 2 rows not 16\\/RS left out/.test(document.getElementById('message').textContent)");
@@ -70,6 +74,23 @@ async function run() {
   await js("(()=>{const i=document.getElementById('customBg');i.value='#3b2a1f';i.dispatchEvent(new Event('input',{bubbles:true}))})()");
   await until("document.documentElement.dataset.palette === 'custom' && document.getElementById('customBgHex').textContent === '#3b2a1f'"); await shot('9-colours-custom');
   await js("document.querySelector('#setNav [data-panel=people]').click()"); await until("/TEST USER|Nobody/.test(document.getElementById('people').textContent)");
+  await js("document.getElementById('settingsDialog').close()");
+  // 0.1.7 (karty, 2 Jan 2027): warehouse Excel, then the tax register; the bills in only one file wait for Checked, and
+  // the 28% bill for its own ledgers.
+  await js(`si.saveSettings(${JSON.stringify({ needRegister: true })})`);
+  { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dmsSheet()), 'Sales'); XLSX.writeFile(wb, file); }
+  await js("document.querySelector('[data-page=sales]').click()");
+  await click('openFile'); await until("/Next: upload the tax register/.test(document.getElementById('registerNote').textContent)"); await shot('10-needs-register');
+  await click('openRegister'); await until("/3 matched, 2 only in the tax register, 1 only in the warehouse Excel/.test(document.getElementById('message').textContent)");
+  assert.match(await js("document.getElementById('registerNote').textContent"), /3 bills in both files, 1 of them with other figures/);
+  await click('check'); await until("/^Checked\\./.test(document.getElementById('message').textContent)");
+  await until("!document.getElementById('ratesPanel').hidden && /28%/.test(document.getElementById('ratesRows').textContent)"); await shot('11-register-checked');
+  await js("document.getElementById('showStatus').value='src:register'; document.getElementById('showStatus').dispatchEvent(new Event('change'))");
+  await until("!document.getElementById('checkShown').hidden"); await click('checkShown');
+  await until("/marked as checked/.test(document.getElementById('toast').textContent)");
+  assert.equal(await js("document.querySelectorAll('#rows [data-checked]').length"), 1, 'only the warehouse-only bill is left to press Checked');
+  await js("document.getElementById('showStatus').value=''; document.getElementById('showStatus').dispatchEvent(new Event('change'))"); await shot('12-register-rows');
+  await js("document.querySelector('[data-page=codes]').click()"); await until("!document.getElementById('namesPanel').hidden"); await shot('13-names');
   assert.deepEqual(problems, []);
 }
 fake.listen(0).then((server) => {

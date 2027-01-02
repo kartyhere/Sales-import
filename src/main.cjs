@@ -38,7 +38,7 @@ handle('users:remove', (n) => userStore().remove(word(n, 60), currentUser));
 C.setup({
   dataDir: app.getPath('userData'), getWindow: () => win, currentUser: () => currentUser || '', dialog,
   // Window tests only, never in the packaged app: the file comes from the test instead of the dialogs.
-  testFile: (kind) => (app.isPackaged ? '' : (kind === 'out' ? process.env.SI_TEST_OUT : process.env.SI_TEST_FILE) || ''),
+  testFile: (kind) => (app.isPackaged ? '' : (kind === 'out' ? process.env.SI_TEST_OUT : kind === 'register' ? process.env.SI_TEST_REGISTER : process.env.SI_TEST_FILE) || ''),
 });
 for (const [name, fn] of C.handlers) handle(name, fn);
 

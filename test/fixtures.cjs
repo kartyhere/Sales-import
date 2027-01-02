@@ -34,4 +34,24 @@ function dmsSheet() {
     dmsRow(6, '16/AS/2600005', '17/12/2026', '10001TST', 'Test Codealer One', 200, 0, 18, 18, 0, '236.00'),
   ];
 }
-module.exports = { salesSheet, dmsSheet };
+// A made-up COUNTER SALES TAX REGISTER in the layout of karty's screenshots (2 Jan 2027): title rows, the heading row with a
+// tax column per rate, one row per bill, other series, and the Total row. Against dmsSheet(): 2600001 and 2600002 match,
+// 2600003 is in both with other figures, 2600004 (labour) is only in the warehouse Excel, 2600009 (28%) and 2600010 only
+// here; 2600010's Rounded Off Amount says 0.00 though its total is 5 paise over taxable + GST. All values are made up.
+const REG_HEAD = ['Srl.', 'Bill Type', 'Bill Number', 'Bill Date', 'Party Name', 'Taxable Part Basic', 'Taxable Part Discount', 'CGST @ 9%', 'SGST @ 9%', 'IGST @ 18%', 'CGST @ 14%', 'SGST @ 14%', 'Rounded Off Amount', 'Total Bill Amount'];
+function registerSheet() {
+  return [
+    ['', '', '', '', '', 'Company name'], ['', '', '', '', '', 'COUNTER SALES TAX REGISTER'],
+    ['From:15-DEC-26 To:17-DEC-26', '', '', '', '', '', '', '', '', '', 'Bill Type:Credit'],
+    [], ['Service Category    : Repair Card'], ['Sales During the Period'],
+    REG_HEAD,
+    ['1', 'RSI', 'RS/2600001', '15/12/2026', 'TEST CODEALER ONE', '16,000.00', '800.00', '1,368.00', '1,368.00', '0.00', '0.00', '0.00', '0.00', '17,936.00'],
+    ['2', 'RSI', 'RS/2600002', '16/12/2026', 'TEST CODEALER TWO', '1,000.00', '0.00', '0.00', '0.00', '180.00', '0.00', '0.00', '0.00', '1,180.00'],
+    ['3', 'RSI', 'RS/2600003', '16/12/2026', 'TEST CODEALER ONE', '110.30', '0.00', '9.93', '9.93', '0.00', '0.00', '0.00', '0.16', '130.00'],
+    ['4', 'RSI', 'RS/2600009', '17/12/2026', 'TEST CODEALER NINE', '1,000.00', '0.00', '0.00', '0.00', '0.00', '140.00', '140.00', '0.00', '1,280.00'],
+    ['5', 'RSI', 'RS/2600010', '17/12/2026', 'TEST CODEALER ONE', '1,500.00', '100.05', '126.00', '126.00', '0.00', '0.00', '0.00', '0.00', '1,652.00'],
+    ['6', 'ASI', 'AS/2600011', '17/12/2026', 'TEST CODEALER ONE', '100.00', '0.00', '9.00', '9.00', '0.00', '0.00', '0.00', '0.00', '118.00'],
+    ['', '', '', '', 'Total:', '19,710.30', '900.05', '1,512.93', '1,512.93', '180.00', '140.00', '140.00', '0.16', '22,296.00'],
+  ];
+}
+module.exports = { salesSheet, dmsSheet, registerSheet };

@@ -9,6 +9,9 @@
   const dmy = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '–');
   const STATUS = { inTally: ['In Tally', 'ok'], ready: ['Ready', ''], toCheck: ['To check', 'attn'], posted: ['Posted', 'ok'], unchecked: ['Not checked', ''] };
   const FROM = { set: 'Set for this code', saved: 'Saved from Tally', tally: 'Code in the Tally ledger name' };
+  const FROM_NAME = { set: 'Set for this name', saved: 'Saved from Tally', tally: 'Tally ledger with this name' };
+  // 0.1.7: where an invoice comes from once the tax register is in.
+  const SOURCE = { matched: ['Both files', ''], register: ['Tax register only', 'attn'], warehouse: ['Warehouse only', 'attn'] };
   const tickable = (r) => r.status === 'ready';
   const state = { info: null, settings: null, view: null, ticks: new Set(), masters: null, busy: false, plan: null, page: 'sales' };
 
@@ -68,7 +71,7 @@
   function toast(text, bad) { const t = $('toast'); t.textContent = text; t.className = `toast${bad ? ' bad' : ''}`; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 4200); }
   function busy(on) {
     state.busy = on;
-    for (const id of ['openFile', 'check', 'postTally', 'saveExcel', 'goCodes']) $(id).disabled = on || $(id).dataset.off === '1';
+    for (const id of ['openFile', 'openRegister', 'check', 'postTally', 'saveExcel', 'goCodes']) $(id).disabled = on || $(id).dataset.off === '1';
   }
   api.onProgress((p) => {
     const box = $('postDialog').open ? $('postProgress') : $('progress');
@@ -113,7 +116,7 @@
   }
   function render() {
     const v = state.view; if (!v) return;
-    drawFailed(); drawLeftOut();
+    drawFailed(); drawLeftOut(); drawRegister(); drawRates();
     const per = v.upload && v.upload.period;
     $('periodText').textContent = per ? `${dmy(per.from)} to ${dmy(per.to)}` : v.dates.length ? `${dmy(v.dates[0])} to ${dmy(v.dates[v.dates.length - 1])} (bill dates)` : '–';
     const u = v.upload;
@@ -129,15 +132,18 @@
     drawRows();
     const checked = !!v.checkedAt;
     const set = (n, st, label) => { const el = document.querySelector(`[data-step="${n}"]`); el.dataset.state = st; el.querySelector('.step-state').textContent = label; };
-    const noParty = v.codes.filter((c) => !c.ledger).length;
-    set(1, v.rows.length ? 'done' : 'next', v.rows.length ? `${v.rows.length} invoice${v.rows.length === 1 ? '' : 's'}` : 'Start here');
-    set(2, !v.rows.length ? 'wait' : checked ? 'done' : 'next', checked ? 'Checked' : v.rows.length ? 'Next' : 'Waiting');
-    set(3, !v.rows.length ? 'wait' : noParty ? 'next' : 'done', !v.rows.length ? 'Waiting' : noParty ? `${noParty} code${noParty === 1 ? '' : 's'} without a ledger` : 'All set');
-    set(4, checked && s.ready.count ? 'next' : 'wait', s.ready.count ? `${s.ready.count} ready` : checked ? 'Nothing to post' : 'Waiting');
-    set(5, 'wait', 'Optional');
+    const noParty = v.codes.filter((c) => !c.ledger).length + (v.names || []).filter((c) => !c.ledger).length;
+    const reg = v.register, hasFile = !!(v.upload || v.rows.length);
+    set(1, hasFile ? 'done' : 'next', hasFile ? (v.upload ? `${v.upload.invoices} bill${v.upload.invoices === 1 ? '' : 's'}` : 'Done') : 'Start here');
+    set(2, !hasFile ? 'wait' : reg ? 'done' : 'next', reg ? `${reg.bills} bill${reg.bills === 1 ? '' : 's'}` : hasFile ? 'Next' : 'Waiting');
+    set(3, !v.rows.length || v.needRegister ? 'wait' : checked ? 'done' : 'next', checked ? 'Checked' : v.rows.length && !v.needRegister ? 'Next' : 'Waiting');
+    set(4, !v.rows.length ? 'wait' : noParty ? 'next' : 'done', !v.rows.length ? 'Waiting' : noParty ? `${noParty} without a ledger` : 'All set');
+    set(5, checked && s.ready.count ? 'next' : 'wait', s.ready.count ? `${s.ready.count} ready` : checked ? 'Nothing to post' : 'Waiting');
+    set(6, 'wait', 'Optional');
     $('salesBadge').hidden = !s.ready.count; $('salesBadge').textContent = String(s.ready.count);
     $('codesBadge').hidden = !noParty; $('codesBadge').textContent = String(noParty);
     for (const id of ['check', 'goCodes', 'saveExcel']) $(id).dataset.off = v.rows.length ? '' : '1';
+    $('openRegister').dataset.off = hasFile ? '' : '1';
     $('postTally').dataset.off = s.ready.count ? '' : '1';
     busy(state.busy);
     updateTicks();
@@ -149,14 +155,22 @@
     $('rows').innerHTML = v.rows.map((r) => {
       const i = r.invoice, [label, cls] = STATUS[r.status] || [r.status, ''];
       const done = r.status === 'inTally' || r.status === 'posted';
-      const party = `<input class="party-input${r.voucher.party ? '' : ' bad'}" data-list="ledgerList" data-code="${esc(i.code)}" value="${esc(r.voucher.party)}" placeholder="Type the Tally ledger" aria-label="Party ledger for dealer code ${esc(i.code)}"${done ? ' disabled' : ''}>${r.voucher.partyFrom && r.voucher.partyFrom !== 'set' ? `<small class="from">${esc(FROM[r.voucher.partyFrom])}</small>` : ''}`;
-      const find = `${i.invoiceNo} ${i.code} ${i.name} ${r.voucher.party}`.toUpperCase();
-      return `<tr data-key="${esc(r.key)}" data-status="${esc(r.status)}" data-find="${esc(find)}">`
+      // A bill only in the tax register has no dealer code: its party ledger is set for its party name (0.1.7).
+      const byName = !i.code && i.partyName;
+      const target = byName ? `data-name="${esc(i.partyName)}" aria-label="Party ledger for ${esc(i.partyName)}"` : `data-code="${esc(i.code)}" aria-label="Party ledger for dealer code ${esc(i.code)}"`;
+      const party = `<input class="party-input${r.voucher.party ? '' : ' bad'}" data-list="ledgerList" ${target} value="${esc(r.voucher.party)}" placeholder="Type the Tally ledger"${done ? ' disabled' : ''}>${r.voucher.partyFrom && r.voucher.partyFrom !== 'set' ? `<small class="from">${esc((byName ? FROM_NAME : FROM)[r.voucher.partyFrom])}</small>` : ''}`;
+      const [srcLabel, srcCls] = SOURCE[i.source] || ['Warehouse Excel', ''];
+      const differ = i.source === 'matched' && (i.notes || []).length;
+      const src = i.source ? `<span class="pill ${differ ? 'attn' : srcCls}">${esc(differ ? 'Figures differ' : srcLabel)}</span>${i.register && i.register.billNo ? `<small class="from">${esc(i.register.billNo)}</small>` : ''}` : '–';
+      // Checked (0.1.7): a bill in only one of the two files posts once it has been looked over here.
+      const checkBtn = i.needsCheck && !done ? (i.checked ? ` <button type="button" class="small secondary" data-uncheck="${esc(r.key)}">Undo Checked</button>` : ` <button type="button" class="small" data-checked="${esc(r.key)}">Checked</button>`) : '';
+      const find = `${i.invoiceNo} ${i.register ? i.register.billNo : ''} ${i.code} ${i.name} ${i.partyName || ''} ${r.voucher.party}`.toUpperCase();
+      return `<tr data-key="${esc(r.key)}" data-status="${esc(r.status)}" data-src="${esc(i.source || '')}${differ ? ' differ' : ''}" data-needs="${i.needsCheck && !i.checked && !done ? '1' : ''}" data-find="${esc(find)}">`
         + `<td>${tickable(r) ? `<input type="checkbox" data-tick="${esc(r.key)}"${state.ticks.has(r.key) ? ' checked' : ''} aria-label="Post ${esc(i.invoiceNo)}">` : ''}</td>`
         + `<td><span class="pill ${cls}">${esc(label)}</span></td><td>${esc(dmy(i.invoiceDate))}</td>`
-        + `<td>${esc(i.invoiceNo)}${i.lineCount > 1 ? `<small class="from">${i.lineCount} rows</small>` : ''}</td><td class="code">${esc(i.code)}</td><td class="sup">${esc(i.name || '–')}</td><td>${party}</td>`
+        + `<td>${esc(i.invoiceNo)}${i.lineCount > 1 ? `<small class="from">${i.lineCount} rows</small>` : ''}</td><td>${src}</td><td class="code">${esc(i.code || '–')}</td><td class="sup">${esc(i.name || '–')}</td><td>${party}</td>`
         + `<td class="num">${inr(i.taxable)}</td><td class="num">${inr(i.gst)}</td><td class="num">${paise(roundOf(r))}</td><td class="num">${paise(r.voucher.total)}</td>`
-        + `<td class="note${r.status === 'toCheck' ? ' bad' : ''}">${esc(r.reason)}</td></tr>`;
+        + `<td class="note${r.status === 'toCheck' ? ' bad' : ''}">${esc(r.reason)}${checkBtn}</td></tr>`;
     }).join('');
     applyView();
   }
@@ -164,8 +178,12 @@
     const q = $('find').value.trim().toUpperCase(), st = $('showStatus').value;
     const rows = [...$('rows').querySelectorAll('tr[data-key]')];
     let shown = 0;
-    for (const tr of rows) { const ok = (!q || tr.dataset.find.includes(q)) && (!st || tr.dataset.status === st); tr.classList.toggle('is-hidden', !ok); if (ok) shown += 1; }
+    const src = st.startsWith('src:') ? st.slice(4) : '';
+    let needs = 0;
+    for (const tr of rows) { const ok = (!q || tr.dataset.find.includes(q)) && (!st || (src ? tr.dataset.src.split(' ').includes(src) : tr.dataset.status === st)); tr.classList.toggle('is-hidden', !ok); if (ok) shown += 1; if (ok && tr.dataset.needs) needs += 1; }
     $('shownCount').textContent = q || st ? `Showing ${shown} of ${rows.length}` : '';
+    $('checkShown').hidden = !needs;
+    $('checkShown').textContent = `Mark ${needs} shown as checked`;
   }
   $('find').addEventListener('input', applyView);
   $('showStatus').addEventListener('change', applyView);
@@ -179,6 +197,24 @@
     const t = e.target;
     if (t.dataset.tick) { if (t.checked) state.ticks.add(t.dataset.tick); else state.ticks.delete(t.dataset.tick); updateTicks(); return; }
     if (t.dataset.code !== undefined) await setLedger(t.dataset.code, t.value);
+    else if (t.dataset.name !== undefined) await setPartyLedger(t.dataset.name, t.value);
+  });
+  async function setPartyLedger(name, ledger) {
+    try { state.settings = await api.setParty(name, ledger.trim()); await load(true); toast(ledger.trim() ? `${name}: ${ledger.trim()}` : `${name}: found by itself again`); }
+    catch (e) { toast(e.message, true); }
+  }
+  // Checked, or taken back (0.1.7): Check with Tally again after, as for any change.
+  async function setChecked(keys, on) {
+    try { const r = await api.setChecked(keys, on); state.view = r.view; render(); toast(on ? `${r.changed} marked as checked. Check with Tally again before posting.` : 'Taken back: that bill waits To check again.'); }
+    catch (e) { toast(e.message, true); }
+  }
+  $('rows').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-checked],[data-uncheck]'); if (!b) return;
+    if (b.dataset.checked) await setChecked([b.dataset.checked], true); else await setChecked([b.dataset.uncheck], false);
+  });
+  $('checkShown').addEventListener('click', async () => {
+    const keys = [...$('rows').querySelectorAll('tr[data-key]:not(.is-hidden)')].filter((tr) => tr.dataset.needs).map((tr) => tr.dataset.key);
+    if (keys.length) await setChecked(keys, true);
   });
   async function setLedger(code, ledger) {
     try { state.settings = await api.setDealer(code, ledger.trim()); await load(true); toast(ledger.trim() ? `${code}: ${ledger.trim()}` : `${code}: found by itself again`); }
@@ -199,6 +235,48 @@
     const b = e.target.closest('[data-dismiss]'); if (!b) return;
     try { state.view = await api.dismissFailed(b.dataset.dismiss); render(); } catch (err) { toast(err.message, true); }
   });
+  // ---------- the tax register (0.1.7) ----------
+  function drawRegister() {
+    const v = state.view, r = v.register;
+    const per = r && r.period ? `, period ${dmy(r.period.from)} to ${dmy(r.period.to)}` : '';
+    $('registerInfo').textContent = r ? `Tax register ${r.fileName}, sheet ${r.sheet}: ${r.bills} bill${r.bills === 1 ? '' : 's'}${per}${r.taxColumns && r.taxColumns.length ? `, tax columns ${r.taxColumns.join(', ')}` : ''}.${r.others ? ` ${r.others} bill${r.others === 1 ? '' : 's'} of other series (not ${r.series}) left out.` : ''}` : '';
+    const note = $('registerNote');
+    if (v.needRegister) { note.hidden = false; note.textContent = 'Next: upload the tax register for the same days. Its bills and tax are what go to Tally, so nothing can be posted before it is in.'; return; }
+    if (!r || !r.counts) { note.hidden = true; return; }
+    const c = r.counts, parts = [`${c.matched} bill${c.matched === 1 ? '' : 's'} in both files`];
+    if (c.differ) parts.push(`${c.differ} of them with other figures in the warehouse Excel (the tax register's are posted)`);
+    if (c.registerOnly) parts.push(`${c.registerOnly} only in the tax register`);
+    if (c.warehouseOnly) parts.push(`${c.warehouseOnly} only in the warehouse Excel`);
+    note.hidden = false;
+    note.textContent = `${parts.join(', ')}.${c.registerOnly || c.warehouseOnly ? ' A bill in only one file posts after you look it over and press Checked (Show lets you list them).' : ''}`;
+  }
+  function drawRates() {
+    const list = state.view.ratesNeeded || [];
+    $('ratesPanel').hidden = !list.length;
+    if (!list.length) return;
+    const s = state.settings;
+    $('ratesText').textContent = `The ledgers in Settings are for GST ${s ? s.defaultRate : '18'}%. These bills are at other rates, so they wait To check until their own ledgers are set here (kept in Settings › Ledgers). Then check with Tally again.`;
+    const box = (x, k, need) => `<td><input data-rate-k="${k}" data-list="ledgerList" value="${esc(x.row[k] || '')}" autocomplete="off"${need ? '' : ' placeholder="Not needed yet"'} aria-label="${esc(k)} ledger for GST ${esc(x.rate)}%"></td>`;
+    $('ratesRows').innerHTML = list.map((x) => `<tr data-rate="${esc(x.rate)}"><td>${esc(x.rate)}%</td><td class="num">${x.invoices}</td>${box(x, 'sales', x.local)}${box(x, 'cgst', x.local)}${box(x, 'sgst', x.local)}${box(x, 'salesIgst', x.inter)}${box(x, 'igst', x.inter)}<td><button type="button" class="small" data-save-rate="${esc(x.rate)}">Save</button></td></tr>`).join('');
+  }
+  $('ratesRows').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-save-rate]'); if (!b) return;
+    const tr = b.closest('tr'); const row = { rate: tr.dataset.rate };
+    for (const i of tr.querySelectorAll('[data-rate-k]')) row[i.dataset.rateK] = i.value.trim();
+    try { state.settings = await api.setRate(row); await load(true); toast(`Ledgers for GST ${row.rate}% saved. Check with Tally again.`); }
+    catch (err) { toast(err.message, true); }
+  });
+  $('openRegister').addEventListener('click', async () => {
+    busy(true); say('Reading the tax register…');
+    try {
+      const r = await api.openRegister();
+      if (!r) { say(''); return; }
+      const c = r.counts || {};
+      say(`${r.fileName}: ${r.bills} bill${r.bills === 1 ? '' : 's'} read${r.period ? `, period ${dmy(r.period.from)} to ${dmy(r.period.to)}` : ''}. ${c.matched || 0} matched, ${c.registerOnly || 0} only in the tax register, ${c.warehouseOnly || 0} only in the warehouse Excel. Check with Tally next.`, 'ok');
+      await load();
+    } catch (e) { say(e.message, 'bad'); } finally { busy(false); render(); }
+  });
+
   function drawLeftOut() {
     const u = state.view.upload;
     const n = u ? (u.others || 0) + (u.skippedCount || 0) : 0;
@@ -225,7 +303,7 @@
   const tookText = (t) => (t && t.steps ? ` Took ${secs(t.ms)}${t.steps.length ? `: ${t.steps.slice(0, 4).map((x) => `${x.step} ${secs(x.ms)}${x.requests > 1 ? ` (${x.requests} requests)` : ''}`).join(', ')}` : ''}.` : '');
   $('check').addEventListener('click', async () => {
     busy(true); say('Checking with Tally…');
-    try { state.view = await api.check(); const ready = new Set(state.view.rows.filter(tickable).map((r) => r.key)); state.ticks = ready; say(`Checked. ${state.view.summary.ready.count} ready to post, ${state.view.summary.inTally.count} already in Tally, ${state.view.summary.toCheck.count} to check.${state.view.savedCodes ? ` Saved the ledger found for ${state.view.savedCodes} dealer code${state.view.savedCodes === 1 ? '' : 's'}.` : ''}${tookText(state.view.timing)}`, 'ok'); if (state.view.savedCodes) state.settings = await api.getSettings(); }
+    try { state.view = await api.check(); const ready = new Set(state.view.rows.filter(tickable).map((r) => r.key)); state.ticks = ready; say(`Checked. ${state.view.summary.ready.count} ready to post, ${state.view.summary.inTally.count} already in Tally, ${state.view.summary.toCheck.count} to check.${state.view.savedCodes ? ` Saved the ledger found for ${state.view.savedCodes} dealer code${state.view.savedCodes === 1 ? '' : 's'} or party name${state.view.savedCodes === 1 ? '' : 's'}.` : ''}${tookText(state.view.timing)}`, 'ok'); if (state.view.savedCodes) state.settings = await api.getSettings(); }
     catch (e) { say(e.message, 'bad'); } finally { $('progress').hidden = true; busy(false); render(); }
   });
   $('saveExcel').addEventListener('click', async () => { try { const r = await api.excel(); if (r) toast(`Saved ${r.saved}.`); } catch (e) { toast(e.message, true); } });
@@ -276,6 +354,9 @@
   // ---------- dealer codes page ----------
   function drawCodes() {
     const codes = state.view ? state.view.codes : [];
+    const names = state.view ? state.view.names || [] : [];
+    $('namesPanel').hidden = !names.length;
+    $('nameRows').innerHTML = names.map((c) => `<tr><td>${esc(c.name)}</td><td class="num">${c.invoices}</td><td><input class="party-input${c.ledger ? '' : ' bad'}" data-list="ledgerList" data-name="${esc(c.name)}" value="${esc(c.ledger)}" placeholder="Type the Tally ledger" aria-label="Party ledger for ${esc(c.name)}"></td><td class="hint">${esc(FROM_NAME[c.from] || 'Not found')}</td></tr>`).join('');
     $('codeRows').innerHTML = codes.length ? codes.map((c) => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.name || '–')}</td><td class="num">${c.invoices}</td><td><input class="party-input${c.ledger ? '' : ' bad'}" data-list="ledgerList" data-code="${esc(c.code)}" value="${esc(c.ledger)}" placeholder="Type the Tally ledger" aria-label="Party ledger for dealer code ${esc(c.code)}"></td><td class="hint">${esc(FROM[c.from] || 'Not found')}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Upload the sales Excel first.</td></tr>';
     const missing = codes.filter((c) => !c.ledger).length;
     const unsaved = codes.filter((c) => c.from === 'tally').length;
@@ -288,6 +369,7 @@
     catch (e) { toast(e.message, true); }
   });
   $('codeRows').addEventListener('change', async (e) => { if (e.target.dataset.code !== undefined) await setLedger(e.target.dataset.code, e.target.value); });
+  $('nameRows').addEventListener('change', async (e) => { if (e.target.dataset.name !== undefined) await setPartyLedger(e.target.dataset.name, e.target.value); });
   $('codesMatch').addEventListener('click', async () => { $('codesInfo').textContent = 'Reading every ledger from Tally…'; await loadMasters(false, true); await load(true); });
 
   // ---------- activity ----------
@@ -338,6 +420,7 @@
     $('columnsSeen').textContent = u && u.columns ? `In ${u.fileName}: ${Object.entries(u.columns).map(([k, at]) => `${(state.info.fields.find((f) => f.key === k) || {}).label || k} in column ${at}`).join(', ')}.` : '';
     $('dealerRows').innerHTML = s.dealers.map(dealerRow).join('');
     $('keepFound').checked = s.keepFound;
+    $('needRegister').checked = s.needRegister; $('defaultRate').value = s.defaultRate;
   }
   function readSettings() {
     const columns = {};
@@ -351,6 +434,7 @@
       rates: [...$('rateRows').querySelectorAll('tr')].map((tr) => Object.fromEntries([...tr.querySelectorAll('[data-r]')].map((i) => [i.dataset.r, i.value]))).filter((r) => String(r.rate).trim()),
       columns,
       keepFound: $('keepFound').checked,
+      needRegister: $('needRegister').checked, defaultRate: $('defaultRate').value,
       // A saved ledger typed over here becomes one set for the code.
       dealers: [...$('dealerRows').querySelectorAll('tr')].map((tr) => { const l = tr.querySelector('[data-d="ledger"]'); return { code: tr.querySelector('[data-d="code"]').textContent, ledger: l.value, from: tr.dataset.from === 'found' && l.value === l.dataset.was ? 'found' : 'set' }; }),
     };

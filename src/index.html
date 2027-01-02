@@ -18,8 +18,8 @@
     </div>
     <p class="eyebrow">Sales</p>
     <nav class="side-nav" aria-label="Pages">
-      <button id="navSales" class="nav-button current" type="button" data-page="sales"><span class="nav-no" aria-hidden="true">1</span><span class="nav-text">Co-dealer spare sales<small>16/RS invoices from the Excel</small></span><span class="badge" id="salesBadge" hidden></span></button>
-      <button id="navCodes" class="nav-button" type="button" data-page="codes"><span class="nav-no" aria-hidden="true">2</span><span class="nav-text">Dealer codes<small>The party ledger for each code</small></span><span class="badge" id="codesBadge" hidden></span></button>
+      <button id="navSales" class="nav-button current" type="button" data-page="sales"><span class="nav-no" aria-hidden="true">1</span><span class="nav-text">Co-dealer spare sales<small>Warehouse Excel and tax register</small></span><span class="badge" id="salesBadge" hidden></span></button>
+      <button id="navCodes" class="nav-button" type="button" data-page="codes"><span class="nav-no" aria-hidden="true">2</span><span class="nav-text">Dealer codes<small>The party ledger for each code or name</small></span><span class="badge" id="codesBadge" hidden></span></button>
       <button id="navActivity" class="nav-button" type="button" data-page="activity"><span class="nav-no" aria-hidden="true">A</span><span class="nav-text">Activity<small>Every post, day by day</small></span></button>
     </nav>
     <p class="eyebrow">App</p>
@@ -47,17 +47,26 @@
 
     <div class="view" id="salesView">
       <section class="steps" aria-label="Steps">
-        <div class="step" data-step="1"><span class="step-no">01</span><button id="openFile" type="button">Upload sales Excel</button><small>The co-dealer spare sales Excel. A new file replaces the last one.</small><span class="step-state" data-state-for="1"></span></div>
-        <div class="step" data-step="2"><span class="step-no">02</span><button id="check" type="button" disabled>Check with Tally</button><small>Finds the invoices already in Tally, reading one date at a time.</small><span class="step-state" data-state-for="2"></span></div>
-        <div class="step" data-step="3"><span class="step-no">03</span><button id="goCodes" type="button" disabled>Dealer codes</button><small>The Tally party ledger for each dealer code in the file.</small><span class="step-state" data-state-for="3"></span></div>
-        <div class="step" data-step="4"><span class="step-no">04</span><button id="postTally" type="button" class="primary" disabled>Post ticked sales…</button><small>A preview opens first; nothing goes in until you press Post.</small><span class="step-state" data-state-for="4"></span></div>
-        <div class="step" data-step="5"><span class="step-no">05</span><button id="saveExcel" type="button" class="secondary" disabled>Save as Excel</button><small>Optional: the invoices and their status.</small><span class="step-state" data-state-for="5"></span></div>
+        <div class="step" data-step="1"><span class="step-no">01</span><button id="openFile" type="button">Upload warehouse Excel</button><small>The co-dealer spare sales Excel from the warehouse. A new file replaces the last one and the tax register.</small><span class="step-state" data-state-for="1"></span></div>
+        <div class="step" data-step="2"><span class="step-no">02</span><button id="openRegister" type="button" disabled>Upload tax register</button><small>The counter sales tax register for the same days. Its bills and tax are what go to Tally.</small><span class="step-state" data-state-for="2"></span></div>
+        <div class="step" data-step="3"><span class="step-no">03</span><button id="check" type="button" disabled>Check with Tally</button><small>Finds the invoices already in Tally and checks every ledger.</small><span class="step-state" data-state-for="3"></span></div>
+        <div class="step" data-step="4"><span class="step-no">04</span><button id="goCodes" type="button" disabled>Dealer codes</button><small>The Tally party ledger for each dealer code, and for tax register names with no code.</small><span class="step-state" data-state-for="4"></span></div>
+        <div class="step" data-step="5"><span class="step-no">05</span><button id="postTally" type="button" class="primary" disabled>Post ticked sales…</button><small>A preview opens first; nothing goes in until you press Post.</small><span class="step-state" data-state-for="5"></span></div>
+        <div class="step" data-step="6"><span class="step-no">06</span><button id="saveExcel" type="button" class="secondary" disabled>Save as Excel</button><small>Optional: the invoices and their status.</small><span class="step-state" data-state-for="6"></span></div>
       </section>
       <div id="progress" class="progress" hidden><div class="bar" role="progressbar" aria-label="Working with Tally" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><span class="plabel"></span></div>
       <div id="setupNote" class="notice danger-edge" role="alert" hidden></div>
       <p id="message" class="message" role="status" aria-live="polite"></p>
       <p id="fileInfo" class="info"></p>
+      <p id="registerInfo" class="info"></p>
+      <div id="registerNote" class="notice" role="status" hidden></div>
       <section id="summary" class="summary" aria-label="Summary of the import"></section>
+      <section id="ratesPanel" class="panel failed-panel" aria-labelledby="ratesHead" hidden>
+        <p class="eyebrow">Ledgers needed</p>
+        <h3 id="ratesHead">GST rates with no ledgers of their own</h3>
+        <p class="hint" id="ratesText"></p>
+        <div class="table-wrap failed-table"><table><thead><tr><th>GST rate</th><th class="num">Invoices</th><th>Sales, within the state</th><th>CGST</th><th>SGST</th><th>Sales, other states</th><th>IGST</th><th></th></tr></thead><tbody id="ratesRows"></tbody></table></div>
+      </section>
       <section id="failedPanel" class="panel failed-panel" aria-labelledby="failedHead" hidden>
         <p class="eyebrow">Not posted</p>
         <h3 id="failedHead">Invoices Tally refused</h3>
@@ -68,19 +77,20 @@
       <div class="table-tools" id="tableTools" hidden>
         <button id="selectReady" type="button" class="small">Tick ready shown</button>
         <button id="selectNone" type="button" class="small secondary">Untick all</button>
+        <button id="checkShown" type="button" class="small secondary" hidden>Mark shown as checked</button>
         <span id="tickTotals" class="hint"></span>
         <span class="spacer"></span>
-        <label class="field inline-field">Show<select id="showStatus"><option value="">All invoices</option><option value="ready">Ready</option><option value="toCheck">To check</option><option value="unchecked">Not checked</option><option value="inTally">In Tally</option><option value="posted">Posted</option></select></label>
+        <label class="field inline-field">Show<select id="showStatus"><option value="">All invoices</option><option value="src:register">Only in the tax register</option><option value="src:warehouse">Only in the warehouse Excel</option><option value="src:differ">Warehouse figures differ</option><option value="ready">Ready</option><option value="toCheck">To check</option><option value="unchecked">Not checked</option><option value="inTally">In Tally</option><option value="posted">Posted</option></select></label>
         <span id="shownCount" class="hint"></span>
         <label class="field inline-field">Search<input id="find" type="search" placeholder="Invoice no., dealer code, name or ledger" autocomplete="off"></label>
       </div>
       <div class="table-wrap" id="tableWrap" hidden>
         <table>
-          <thead><tr><th aria-label="Post"></th><th>Status</th><th>Invoice date</th><th>Invoice No.</th><th>Dealer code</th><th>Dealer name</th><th>Party ledger in Tally</th><th class="num">Taxable</th><th class="num">GST</th><th class="num">Round off</th><th class="num">Invoice total</th><th>Note</th></tr></thead>
+          <thead><tr><th aria-label="Post"></th><th>Status</th><th>Invoice date</th><th>Invoice No.</th><th>From</th><th>Dealer code</th><th>Dealer name</th><th>Party ledger in Tally</th><th class="num">Taxable</th><th class="num">GST</th><th class="num">Round off</th><th class="num">Invoice total</th><th>Note</th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
       </div>
-      <div id="emptySales" class="empty-panel panel"><strong>No sales Excel yet</strong><span id="emptyText">Upload the co-dealer spare sales Excel. Its 16/RS invoices are read; each one's party is found by its dealer code.</span></div>
+      <div id="emptySales" class="empty-panel panel"><strong>No sales Excel yet</strong><span id="emptyText">Upload the warehouse Excel, then the tax register for the same days. The tax register's bills and tax go to Tally; each one's party is found by the warehouse bill's dealer code, or by the register's party name.</span></div>
     </div>
 
     <div class="view" id="codesView" hidden>
@@ -90,6 +100,12 @@
         <p class="hint">Each code gets its party ledger in this order: the ledger set or saved here (kept in Settings › Dealer codes), else the one Tally ledger whose name carries the code (as "Party name (10001TST)"). A ledger found in Tally is saved for later imports after each check. Type a ledger to set it; clear the box to go back to finding it by itself.</p>
         <div class="row left"><button id="codesMatch" type="button">Read ledgers from Tally</button><button id="codesSave" type="button" class="secondary" hidden>Save found ledgers</button><span id="codesInfo" class="hint"></span></div>
         <div class="table-wrap codes-table"><table><thead><tr><th>Dealer code</th><th>Dealer name in the file</th><th class="num">Invoices</th><th>Party ledger in Tally</th><th>Found by</th></tr></thead><tbody id="codeRows"></tbody></table></div>
+      </section>
+      <section class="panel" id="namesPanel" hidden>
+        <p class="eyebrow">Tax register only</p>
+        <h3>Party names with no dealer code</h3>
+        <p class="hint">Bills only in the tax register have no dealer code. Each party name gets the ledger set or saved here, else the one Tally ledger with that name (or starting with it). Nothing else is guessed: type the ledger when none is found.</p>
+        <div class="table-wrap codes-table"><table><thead><tr><th>Party name in the tax register</th><th class="num">Invoices</th><th>Party ledger in Tally</th><th>Found by</th></tr></thead><tbody id="nameRows"></tbody></table></div>
       </section>
     </div>
 
@@ -186,6 +202,7 @@
             <label class="field">Voucher type (a Sales type)<input id="voucherType" data-list="typeList" autocomplete="off" placeholder="Exactly as in Tally"></label>
             <label class="field">Voucher number<select id="numbering"><option value="invoice">Use the invoice number (16/RS/…)</option><option value="tally">Let Tally number it</option></select></label>
             <label class="field">Invoice numbers start with<input id="prefix" autocomplete="off" placeholder="16/RS"></label>
+            <label class="check wide"><input type="checkbox" id="needRegister"> <span>Post only after the tax register is uploaded (its bills and tax go to Tally; the warehouse Excel's 16/RS/26000001 matches its RS/26000001)</span></label>
             <label class="field">Company's GST state code<input id="homeState" inputmode="numeric" maxlength="2" autocomplete="off" placeholder="32"></label>
             <label class="field wide">Narration<input id="narration" autocomplete="off" placeholder="Counter Sales(Spare)"></label>
             <p class="hint wide">Fields you can add: {invoice} {invoiceDate} {code} {dealer}. Parts between | are left out when their fields are empty. The voucher date is the invoice date.</p>
@@ -205,7 +222,8 @@
             <label class="field">Cost centre for the sales amount<input id="costCentre" data-list="costCentreList" autocomplete="off" placeholder="Empty: none"></label>
             <label class="check wide"><input type="checkbox" id="roundTotal"> <span>When the file has no round-off or total column, round the invoice total to whole rupees (the difference goes to the round-off ledger)</span></label>
           </div>
-          <p class="hint">Ledgers for one GST rate, when they differ from the ones above (leave a box empty to use the one above):</p>
+          <label class="field">The ledgers above are for GST %<input id="defaultRate" inputmode="decimal" autocomplete="off" placeholder="18"></label>
+          <p class="hint">Ledgers for one GST rate. For the rate above, an empty box uses the ledger above. Any other rate takes only its own ledgers here: a bill at a rate with none waits To check, and no ledger is guessed.</p>
           <div class="parties-wrap"><table><thead><tr><th>Rate %</th><th>Sales, within the state</th><th>Sales, other states</th><th>CGST</th><th>SGST</th><th>IGST</th><th></th></tr></thead><tbody id="rateRows"></tbody></table></div>
           <div class="row left"><button type="button" class="small" id="addRate">Add a rate</button></div>
         </section>

@@ -10,6 +10,7 @@ const Tally = require('./tally.cjs');
 const X = require('./sales.cjs');
 const S = require('./settings.cjs');
 const P = require('./plan.cjs');
+const R = require('./register.cjs');
 const { store } = require('./store.cjs');
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -33,6 +34,23 @@ function readSalesFile(f, s) {
   const book = X.readBook(sheetsOf(fs.readFileSync(f)), { columns: s.columns, prefix: s.prefix });
   return { book, invoices: X.invoicesFrom(book.lines, book.period) };
 }
+// The invoices of the import (0.1.7, karty 2 Jan 2027): once the tax register is in, the warehouse Excel's bills matched to
+// it (the register's figures, the warehouse's dealer code), the register's own bills, and the warehouse's bills it lacks.
+// Before it, the warehouse bills, each waiting for the register (Settings › Voucher can turn that off).
+function invoicesNow(s = loadSettings()) {
+  const st = data();
+  const f = st.file(), reg = st.register();
+  if (!f.invoices.length) return { invoices: [], counts: null, reg: null };
+  if (!reg) return { invoices: s.needRegister ? f.invoices.map((i) => ({ ...i, needsRegister: true })) : f.invoices, counts: null, reg: null };
+  const r = R.reconcile(f.invoices, reg.bills, s.prefix, reg.upload && reg.upload.period);
+  for (const i of r.invoices) if (i.needsCheck) i.checked = Object.prototype.hasOwnProperty.call(reg.checked || {}, i.key) && reg.checked[i.key] === i.total;
+  return { invoices: r.invoices, counts: r.counts, reg };
+}
+function readRegisterFile(f, s) {
+  if (fs.statSync(f).size > MAX_FILE) throw new Error('This file is too large (25 MB at most).');
+  return R.readBook(sheetsOf(fs.readFileSync(f)), { prefix: s.prefix });
+}
+const PAGE_PROBLEMS = /press Checked|Upload the tax register|ledger for GST/;
 const handlers = new Map();
 let postingNow = false;
 const handle = (name, fn) => handlers.set(name, fn);
@@ -91,7 +109,8 @@ function ledgersNeeded(s, invoices) {
   const names = [s.salesLedger, s.salesIgstLedger, s.cgstLedger, s.sgstLedger, s.igstLedger, s.roundLedger];
   for (const r of s.rates || []) names.push(r.sales, r.salesIgst, r.cgst, r.sgst, r.igst);
   const by = new Map((s.dealers || []).map((d) => [d.code, d.ledger]));
-  for (const i of invoices) if (by.has(i.code)) names.push(by.get(i.code));
+  const byName = new Map((s.parties || []).map((d) => [S.nameKey(d.name), d.ledger]));
+  for (const i of invoices) { if (i.code && by.has(i.code)) names.push(by.get(i.code)); else if (!i.code && i.partyName && byName.has(S.nameKey(i.partyName))) names.push(byName.get(S.nameKey(i.partyName))); }
   return [...new Set(names.filter(Boolean))];
 }
 // Masters for a check or a post. When every dealer code of the invoices has a ledger set or saved, Tally is asked only for
@@ -100,10 +119,12 @@ function ledgersNeeded(s, invoices) {
 async function mastersForCheck(invoices, { fresh = false, tally }) {
   const { s, conn } = await pickConn(tally);
   const t = await typesOf(conn, fresh, tally);
-  const codes = [...new Set(invoices.map((i) => i.code))];
   const set = new Set((s.dealers || []).map((d) => d.code));
+  // A bill only in the tax register has no dealer code: its party name set or saved counts the same (0.1.7).
+  const names = new Set((s.parties || []).map((d) => S.nameKey(d.name)));
+  const known = (i) => (i.code ? set.has(i.code) : !!i.partyName && names.has(S.nameKey(i.partyName)));
   let ledgers = null, partial = false, missed = false;
-  if (!fresh && invoices.length && codes.every((c) => c && set.has(c))) {
+  if (!fresh && invoices.length && invoices.every(known)) {
     const names = ledgersNeeded(s, invoices);
     try {
       const got = await Tally.readLedgersNamed(conn, names, { tally });
@@ -139,13 +160,18 @@ handle('tally:masters', async (fresh) => {
 });
 const seriesBook = () => [];
 handle('dealer:set', (code, ledger) => { const s = loadSettings(); return saveSettings(S.setDealer(s, String(code || ''), String(ledger || ''))); });
+// 0.1.7: the party ledger for a tax register party name (bills with no dealer code), and one GST rate's ledgers.
+handle('party:set', (name, ledger) => { const s = loadSettings(); return saveSettings({ parties: S.setParty(s, String(name || ''), String(ledger || '')).parties }); });
+handle('rate:set', (row) => { if (postingNow) throw new Error('Wait until posting has finished.'); const s = loadSettings(); return saveSettings({ rates: S.setRate(s, row || {}).rates }); });
 // Saves the ledgers the last check found by dealer code (when keeping them by itself is turned off).
 handle('dealer:saveFound', () => {
   const last = data().lastCheck();
   const found = last && last.codes ? last.codes : {};
   const next = S.saveFound(loadSettings(), found);
   if (next) saveSettings({ dealers: next.dealers });
-  return { saved: next ? next.saved : 0, settings: loadSettings(), view: importView() };
+  const nextNames = S.saveFoundParties(loadSettings(), last && last.names ? last.names : {});
+  if (nextNames) saveSettings({ parties: nextNames.parties });
+  return { saved: (next ? next.saved : 0) + (nextNames ? nextNames.saved : 0), settings: loadSettings(), view: importView() };
 });
 
 // ---------- the sales Excel ----------
@@ -162,19 +188,46 @@ handle('file:open', async () => {
   const changed = data().addFile(upload, invoices);
   return { ...upload, invoices: invoices.length, ...changed };
 });
+// ---------- the tax register (0.1.7, karty 2 Jan 2027) ----------
+handle('register:open', async () => {
+  if (postingNow) throw new Error('Wait until posting has finished.');
+  if (!data().file().invoices.length) throw new Error('Upload the warehouse Excel first, then the tax register.');
+  const t = testFile('register'); // window test only, never in the packaged app
+  const pick = t ? { canceled: false, filePaths: [t] } : await dialog.showOpenDialog(getWindow(), { title: 'Open the counter sales tax register', properties: ['openFile'], filters: [{ name: 'Excel or CSV', extensions: ['xlsx', 'xls', 'xlsb', 'xlsm', 'csv'] }] });
+  if (pick.canceled || !pick.filePaths[0]) return null;
+  const f = pick.filePaths[0];
+  const s = loadSettings();
+  const book = readRegisterFile(f, s);
+  const upload = { fileName: path.basename(f).slice(0, 200), sheet: book.sheet, importedAt: new Date().toISOString(), rows: book.rows.length, bills: book.bills.length, period: book.period || null,
+    skipped: book.skipped.slice(0, 300), skippedCount: book.skipped.length, others: book.others.length, othersSample: book.others.slice(0, 5).map((o) => o.invoiceNo), taxColumns: book.taxColumns,
+    repeatedHeadings: book.repeatedHeadings, blankRows: book.blankRows, series: R.seriesOf(s.prefix).series };
+  data().addRegister(upload, book.bills);
+  const now = invoicesNow(s);
+  return { ...upload, counts: now.counts };
+});
+// Bills in only one of the two files, looked over by the person (Checked), or taken back.
+handle('register:check', (keys, on) => {
+  const want = new Set((Array.isArray(keys) ? keys : [keys]).map(String).slice(0, 20000));
+  const list = invoicesNow().invoices.filter((i) => want.has(i.key) && i.needsCheck).map((i) => ({ key: i.key, total: i.total, on: on !== false }));
+  data().setChecked(list);
+  return { changed: list.length, view: importView() };
+});
 handle('log:get', () => data().log());
 handle('failed:dismiss', (k) => { const st = data(); const f = st.failed(); delete f[String(k || '')]; st.saveFailed(f); return importView(); });
 
 // ---------- the import ----------
 // The dealer codes whose ledger was found by its name in Tally, kept with the check for when the app opens again.
-const codesFound = (check) => Object.fromEntries(check.rows.filter((r) => r.voucher.partyFrom === 'tally' && r.voucher.party).map((r) => [r.invoice.code, r.voucher.party]));
+const codesFound = (check) => Object.fromEntries(check.rows.filter((r) => r.voucher.partyFrom === 'tally' && r.voucher.party && r.invoice.code).map((r) => [r.invoice.code, r.voucher.party]));
+const namesFound = (check) => Object.fromEntries(check.rows.filter((r) => r.voucher.partyFrom === 'tally' && r.voucher.party && !r.invoice.code && r.invoice.partyName).map((r) => [r.invoice.partyName, r.voucher.party]));
+const knownOf = (last) => (last ? { ...(last.codes || {}), __names: Object.fromEntries(Object.entries(last.names || {}).map(([n, l]) => [S.nameKey(n), l])) } : null);
 const savedRows = (check) => check.rows.map((r) => ({ key: r.key, status: r.status, reason: r.reason, problems: r.problems, voucher: r.voucher }));
 // The lines' ledgers and amounts (the cost centre depends on Tally's ledger settings, read with each check and post).
 const sameLines = (lines) => JSON.stringify((lines || []).map((l) => [l.ledger, l.paise]));
 function importView() {
   const s = loadSettings(), st = data();
   const f = st.file(), posted = st.posted(), last = st.lastCheck();
-  const base = P.checkBills({ invoices: f.invoices, settings: s, posted, book: seriesBook(), masters: lastMasters, partyGst: knownPartyGst(), known: last && last.codes });
+  const now = invoicesNow(s);
+  const base = P.checkBills({ invoices: now.invoices, settings: s, posted, book: seriesBook(), masters: lastMasters, partyGst: knownPartyGst(), known: knownOf(last) });
   const by = new Map(last && Array.isArray(last.rows) ? last.rows.map((r) => [r.key, r]) : []);
   for (const r of base.rows) {
     const l = by.get(r.key);
@@ -182,6 +235,12 @@ function importView() {
     if (!l) { if (r.status === 'ready') { r.status = 'unchecked'; r.reason = 'Check with Tally first.'; } continue; }
     // The party ledger or a ledger setting changed since the check: the old result no longer holds.
     if (l.status !== 'inTally' && l.voucher && (l.voucher.party !== r.voucher.party || l.voucher.total !== r.voucher.total || l.voucher.voucherType !== r.voucher.voucherType || sameLines(l.voucher.lines) !== sameLines(r.voucher.lines))) { r.status = 'unchecked'; r.reason = 'Changed since the last check (party ledger or Settings). Check with Tally again (Post checks too).'; continue; }
+    // 0.1.7: Checked pressed or taken back, the tax register uploaded, or a rate's ledgers set since the check.
+    const pageSide = (list) => (list || []).filter((x) => PAGE_PROBLEMS.test(x)).sort().join('|');
+    if (l.status !== 'inTally' && pageSide(l.problems) !== pageSide(r.problems)) {
+      if (r.status !== 'toCheck') { r.status = 'unchecked'; r.reason = 'Changed since the last check (Checked, the tax register or ledgers). Check with Tally again (Post checks too).'; }
+      continue;
+    }
     r.status = l.status; r.reason = l.reason; r.problems = l.problems; r.voucher = { ...r.voucher, billWise: l.voucher ? l.voucher.billWise : r.voucher.billWise };
   }
   const keys = new Set(base.rows.map((r) => r.key));
@@ -190,7 +249,25 @@ function importView() {
   // The dealer codes of the import with the ledger each one gets, for Settings and the page.
   const codes = new Map();
   for (const r of base.rows) { if (!r.invoice.code) continue; const c = codes.get(r.invoice.code) || { code: r.invoice.code, name: r.invoice.name, ledger: r.voucher.party, from: r.voucher.partyFrom, invoices: 0 }; c.invoices += 1; codes.set(r.invoice.code, c); }
-  return { ...base, failed, summary: P.summarize(base.rows), checkedAt: last ? last.at : '', company: last ? last.company : '', upload, codes: [...codes.values()].sort((a, b) => a.code.localeCompare(b.code)), dates: P.datesOf(f.invoices) };
+  // 0.1.7: the tax register's party names with no dealer code, and GST rates with no ledgers of their own.
+  const names = new Map();
+  for (const r of base.rows) { const i = r.invoice; if (i.code || !i.partyName) continue; const k = S.nameKey(i.partyName); const c = names.get(k) || { name: i.partyName, ledger: r.voucher.party, from: r.voucher.partyFrom, invoices: 0 }; c.invoices += 1; names.set(k, c); }
+  const ratesNeeded = new Map();
+  for (const r of base.rows) {
+    if (r.status === 'inTally' || r.status === 'posted') continue;
+    for (const x of r.invoice.rates || []) {
+      if (!(x.taxable || x.cgst || x.sgst || x.igst || x.gstOne)) continue;
+      const L = S.ledgersForRate(s, x.rate); if (!L.own) continue;
+      const inter = s.taxMode === 'igst' || (s.taxMode !== 'local' && x.kind === 'inter');
+      const lack = inter ? !L.salesIgst || ((x.igst || x.gstOne) && !L.igst) : !L.sales || ((x.cgst || x.sgst || x.gstOne) && !(L.cgst && L.sgst));
+      if (!lack) continue;
+      const k = String(x.rate); const e = ratesNeeded.get(k) || { rate: k, local: false, inter: false, invoices: 0, row: (s.rates || []).find((y) => Number(y.rate) === Number(x.rate)) || { rate: k } };
+      if (inter) e.inter = true; else e.local = true; e.invoices += 1; ratesNeeded.set(k, e);
+    }
+  }
+  const reg = now.reg;
+  const register = reg ? { ...reg.upload, counts: now.counts, checked: Object.keys(reg.checked || {}).length } : null;
+  return { ...base, failed, summary: P.summarize(base.rows), register, needRegister: s.needRegister && !!f.invoices.length && !reg, names: [...names.values()].sort((a, b) => a.name.localeCompare(b.name)), ratesNeeded: [...ratesNeeded.values()].sort((a, b) => Number(a.rate) - Number(b.rate)), checkedAt: last ? last.at : '', company: last ? last.company : '', upload, codes: [...codes.values()].sort((a, b) => a.code.localeCompare(b.code)), dates: P.datesOf(f.invoices) };
 }
 handle('import:get', () => importView());
 // The party ledgers' GST details (state, to tell CGST + SGST from IGST), read with the ledger list (0.1.3: one read
@@ -217,7 +294,7 @@ async function freshCheck(keys, { fresh = false } = {}) {
   const clock = timer();
   const tally = clock.tally;
   const st = data();
-  const all = st.file().invoices;
+  const all = invoicesNow().invoices;
   const want = keys ? new Set(keys) : null;
   // 0.1.3 (karty, 28 Dec 2026): only the invoices being checked or posted are looked up in Tally.
   const invoices = want ? all.filter((i) => want.has(i.key)) : all;
@@ -242,15 +319,16 @@ function keepFound(check, force = false) {
   if (!force && !s.keepFound) return 0;
   const found = codesFound(check);
   const next = S.saveFound(s, found);
-  if (!next) return 0;
-  saveSettings({ dealers: next.dealers });
-  return next.saved;
+  if (next) saveSettings({ dealers: next.dealers });
+  const nextNames = S.saveFoundParties(loadSettings(), namesFound(check));
+  if (nextNames) saveSettings({ parties: nextNames.parties });
+  return (next ? next.saved : 0) + (nextNames ? nextNames.saved : 0);
 }
 handle('import:check', async () => {
   if (!data().file().invoices.length) throw new Error('Upload the sales Excel first.');
   const { check, masters, clock } = await freshCheck(null);
   const timing = clock.summary();
-  data().saveCheck({ company: masters.company, rows: savedRows(check), codes: codesFound(check), timing });
+  data().saveCheck({ company: masters.company, rows: savedRows(check), codes: codesFound(check), names: namesFound(check), timing });
   const savedCodes = keepFound(check);
   progress('check', 1, 1, 'Done.');
   return { ...importView(), savedCodes, timing };
@@ -292,7 +370,7 @@ handle('post:run', async (keys, expect) => {
     if (last && Array.isArray(last.rows)) {
       const found = new Map((result.landed || []).filter((l) => l.found).map((l) => [l.key, l]));
       const refused = new Map(result.failed.map((f) => [f.key, f]));
-      st.saveCheck({ company: last.company || masters.company, codes: last.codes || {}, rows: last.rows.map((r) => {
+      st.saveCheck({ company: last.company || masters.company, codes: last.codes || {}, names: last.names || {}, rows: last.rows.map((r) => {
         const row = plan.rows.find((x) => x.key === r.key);
         if (found.has(r.key)) return { ...r, status: 'inTally', reason: `In Tally as ${found.get(r.key).tallyNumber || 'a new voucher'}, posted by this app.`, voucher: row ? row.voucher : r.voucher };
         if (refused.has(r.key)) return { ...r, status: 'toCheck', reason: `Tally refused it: ${refused.get(r.key).why}`, voucher: row ? row.voucher : r.voucher };
@@ -318,10 +396,11 @@ handle('import:excel', async () => {
   const pick = out ? { filePath: out } : await dialog.showSaveDialog(getWindow(), { title: 'Save the sales import as Excel', defaultPath: `Sales import ${v.dates[0] || ''} to ${v.dates[v.dates.length - 1] || ''}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
   if (pick.canceled || !pick.filePath) return null;
   const label = { inTally: 'In Tally', ready: 'Ready to post', toCheck: 'To check', posted: 'Posted', unchecked: 'Not checked' };
-  const rows = [['Status', 'Invoice date', 'Invoice No.', 'Dealer code', 'Dealer name', 'Party ledger', 'Taxable', 'GST', 'Round off', 'Invoice total', 'Note']];
+  const SRC = { matched: 'Both files', register: 'Tax register only', warehouse: 'Warehouse only' };
+  const rows = [['Status', 'Invoice date', 'Invoice No.', 'Tax register No.', 'From', 'Dealer code', 'Dealer name', 'Party ledger', 'Taxable', 'GST', 'Round off', 'Invoice total', 'Warehouse total', 'Note']];
   for (const r of v.rows) {
     const i = r.invoice, cr = r.voucher.lines.filter((l) => l.what !== 'round off').reduce((x, l) => x + l.paise, 0);
-    rows.push([label[r.status] || r.status, P.dmy(i.invoiceDate), i.invoiceNo, i.code, i.name, r.voucher.party, i.taxable, i.gst, Math.round(r.voucher.total - cr) / 100, r.voucher.total / 100, r.reason]);
+    rows.push([label[r.status] || r.status, P.dmy(i.invoiceDate), i.invoiceNo, i.register ? i.register.billNo : '', SRC[i.source] || 'Warehouse Excel', i.code, i.name, r.voucher.party, i.taxable, i.gst, Math.round(r.voucher.total - cr) / 100, r.voucher.total / 100, i.warehouse ? i.warehouse.total : '', r.reason]);
   }
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Sales');

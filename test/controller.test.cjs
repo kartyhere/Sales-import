@@ -39,7 +39,7 @@ test('Sales Import: upload, check, dealer codes, preview and post', async (t) =>
   const port = server.address().port;
   fs.writeFileSync(path.join(dir, 'TEST.xlsx'), 'made-up');
   const call = loadController(dir, salesSheet);
-  await call('settings:save', { tally: { host: '127.0.0.1', port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off' });
+  await call('settings:save', { needRegister: false, tally: { host: '127.0.0.1', port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off' });
   const up = await call('file:open');
   assert.equal(up.invoices, 4); assert.equal(up.others, 2);
   let v = await call('import:check');

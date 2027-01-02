@@ -61,6 +61,7 @@ function ledgersWithCode(masters, code) {
 // carries the code; else Payables' invoice series with that party code (book: [{ partyCode, ledger }]).
 // known: code → ledger found in Tally's names at the last check, used while Tally's ledger list has not been read again.
 function partyFor(s, inv, masters, book, known = null) {
+  if (!inv.code && inv.partyName) return partyByName(s, inv.partyName, masters, known);
   const set = (s.dealers || []).find((d) => d.code === inv.code);
   if (set && set.from !== 'found') return { ledger: set.ledger, from: 'set' };
   // A ledger saved from an earlier search: used as it is, unless Tally's ledger list is here and no longer has it.
@@ -77,6 +78,27 @@ function partyFor(s, inv, masters, book, known = null) {
   const row = (book || []).find((r) => r.ledger && norm(r.partyCode) === norm(inv.code));
   if (row) return { ledger: row.ledger, from: 'boh' };
   return { ledger: '', from: '' };
+}
+// A bill only in the tax register has no dealer code (0.1.7, karty 2 Jan 2027): its party is the ledger set or saved for its
+// Party Name (Dealer codes page), else the one Tally ledger with that name, else the one whose name starts with it (the
+// register may cut a long name short). Nothing else is guessed.
+function partyByName(s, name, masters, known = null) {
+  const k = S.nameKey(name);
+  const set = (s.parties || []).find((d) => S.nameKey(d.name) === k);
+  if (set && set.from !== 'found') return { ledger: set.ledger, from: 'set', byName: true };
+  if (set) { const have = ledgersOf(masters); if (!have || have.has(key(set.ledger))) return { ledger: set.ledger, from: 'saved', byName: true }; }
+  const knownNames = known && known.__names;
+  if (!masters && knownNames && knownNames[k]) return { ledger: knownNames[k], from: 'tally', byName: true };
+  if (!masters || k.length < 3) return { ledger: '', from: '', byName: true };
+  const all = masters.ledgers.map((l) => ({ l, n: S.nameKey(l.name) }));
+  const same = all.filter((x) => x.n === k);
+  if (same.length === 1) return { ledger: same[0].l.name, from: 'tally', byName: true };
+  const starts = same.length ? [] : all.filter((x) => x.n.startsWith(`${k} `) || x.n.startsWith(k));
+  const parties = starts.filter((x) => /SUNDRY|DEBTOR|CREDITOR|DEALER/i.test(x.l.group || ''));
+  const pick = starts.length === 1 ? starts : parties.length === 1 ? parties : [];
+  if (pick.length === 1) return { ledger: pick[0].l.name, from: 'tally', byName: true };
+  const many = (same.length ? same : starts).map((x) => x.l.name).slice(0, 5);
+  return many.length > 1 ? { ledger: '', from: '', many, byName: true } : { ledger: '', from: '', byName: true };
 }
 // The party's GST state code: from its ledger's GSTIN in Tally, else from its state name.
 const STATE_CODES = Object.fromEntries(Object.entries(GST_STATES).map(([c, n]) => [key(n), c]));
@@ -108,8 +130,13 @@ function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, know
   else if (masters && !masters.types.some((v) => key(v.name) === key(s.voucherType))) problems.push(`The voucher type "${s.voucherType}" is not in Tally.`);
   else if (masters && !isSalesType(s.voucherType, masters.types)) problems.push(`The voucher type "${s.voucherType}" is not a Sales type in Tally.`);
   const party = partyFor(s, inv, masters, book, known);
-  if (!party.ledger) problems.push(party.many ? `${party.many.length} Tally ledgers carry the code ${inv.code}. Pick the party ledger for this code.` : inv.code ? `No party ledger for dealer code ${inv.code}.` : 'No party ledger (no dealer code).');
+  if (!party.ledger && party.byName) problems.push(party.many ? `${party.many.length} Tally ledgers fit the party name "${inv.partyName}". Pick its party ledger.` : `No party ledger for "${inv.partyName}" (in the tax register only, with no dealer code). Type its Tally ledger.`);
+  else if (!party.ledger) problems.push(party.many ? `${party.many.length} Tally ledgers carry the code ${inv.code}. Pick the party ledger for this code.` : inv.code ? `No party ledger for dealer code ${inv.code}.` : 'No party ledger (no dealer code).');
   else need(party.ledger, 'party');
+  // 0.1.7 (karty, 2 Jan 2027): the tax register comes after the warehouse Excel, and a bill only in one of the two is
+  // posted only after the person has looked it over (Checked on the page).
+  if (inv.needsRegister) problems.push('Upload the tax register: its bills are what go to Tally.');
+  if (inv.needsCheck && !inv.checked) problems.push(inv.source === 'register' ? 'Only in the tax register (no warehouse bill). Look it over, then press Checked.' : 'Not in the tax register. Look it over, then press Checked to post it from the warehouse bill.');
   for (const x of inv.problems || []) problems.push(x);
   if (inv.codes.length > 1) problems.push(`The rows of this invoice have more than one dealer code (${inv.codes.join(', ')}).`);
   if (inv.invoiceDates.length > 1) problems.push(`The rows of this invoice have more than one date (${inv.invoiceDates.map(dmy).join(', ')}).`);
@@ -129,9 +156,16 @@ function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, know
     const at = lines.find((l) => ledger && key(l.ledger) === key(ledger));
     if (at) at.paise += paise; else lines.push({ ledger, paise, what });
   };
-  let taxNote = '';
+  let taxNote = '', lacking = false;
   for (const r of inv.rates) {
     const L = S.ledgersForRate(s, r.rate);
+    if (L.own && (r.taxable || r.cgst || r.sgst || r.igst || r.gstOne)) {
+      const k0 = mode === 'igst' ? 'inter' : mode === 'local' ? 'local' : r.kind === 'inter' ? 'inter' : 'local';
+      const tax0 = r.cgst + r.sgst + r.igst + r.gstOne;
+      const want = k0 === 'inter' ? [['salesIgst', 'sales to other states'], ...(tax0 ? [['igst', 'IGST']] : [])] : [['sales', 'sales within the state'], ...(tax0 ? [['cgst', 'CGST'], ['sgst', 'SGST']] : [])];
+      const lack = want.filter(([k]) => !L[k]).map(([, w]) => w);
+      if (lack.length) { lacking = true; problems.push(`No ${lack.join(', ')} ledger for GST ${r.rate}% (the ledgers in Settings are for ${s.defaultRate}%). Set them under Ledgers needed, or in Settings › Ledgers.`); continue; }
+    }
     const tax = Tally.paise(r.cgst) + Tally.paise(r.sgst) + Tally.paise(r.igst) + Tally.paise(r.gstOne);
     let kind = mode === 'igst' ? 'inter' : mode === 'local' ? 'local' : r.kind;
     if (kind === 'unknown') {
@@ -168,11 +202,11 @@ function buildVoucher(inv, s, masters = null, { book = [], partyGst = null, know
   else if (inv.roundOff !== null) total = cr + Tally.paise(inv.roundOff);
   else total = s.roundTotal ? Math.round(cr / 100) * 100 : cr;
   const diff = total - cr;
-  if (diff) {
+  if (diff && !lacking) {
     if (Math.abs(diff) <= ROUND_LIMIT_PAISE) add(s.roundLedger, diff, 'round off');
     else problems.push(`Taxable and GST add up to ${rupees(cr)}, not the invoice total ${rupees(total)}: the round off would be ${rupees(Math.abs(diff))}, more than 51 paise.`);
   }
-  if (inv.total !== null && inv.roundOff !== null && Math.abs(diff - Tally.paise(inv.roundOff)) > 1 && Math.abs(diff) <= ROUND_LIMIT_PAISE) problems.push(`The file's round off is ${rupees(Tally.paise(inv.roundOff))}, but its total less taxable and GST is ${rupees(diff)}.`);
+  if (!lacking && inv.total !== null && inv.roundOff !== null && Math.abs(diff - Tally.paise(inv.roundOff)) > 1 && Math.abs(diff) <= ROUND_LIMIT_PAISE) problems.push(`The file's round off is ${rupees(Tally.paise(inv.roundOff))}, but its total less taxable and GST is ${rupees(diff)}.`);
   const partyMaster = ledgerSet && party.ledger ? ledgerSet.get(key(party.ledger)) : null;
   const voucher = {
     date: inv.invoiceDate, voucherType: s.voucherType, number: s.numbering === 'invoice' ? inv.invoiceNo : '',
@@ -217,11 +251,12 @@ function importEnvelope(v, company) {
 // ---------- already in Tally? ----------
 // A voucher on the invoice date is this sale when its voucher number, reference or a bill name is the invoice number.
 function findInTally(inv, vouchers, party) {
-  const n = norm(inv.invoiceNo);
+  // The tax register's number too (RS/26002001 for 16/RS/26002001, 0.1.7): a sale entered by hand may carry either.
+  const nums = new Set([inv.invoiceNo, ...(inv.altNumbers || [])].map(norm).filter(Boolean));
   const hits = [];
   for (const v of vouchers || []) {
     if (v.cancelled || v.optional) continue;
-    const by = norm(v.number) === n ? 'Voucher no.' : norm(v.reference) === n ? 'Reference' : v.entries.some((e) => e.bills.some((b) => norm(b) === n)) ? 'Bill name' : '';
+    const by = nums.has(norm(v.number)) ? 'Voucher no.' : nums.has(norm(v.reference)) ? 'Reference' : v.entries.some((e) => e.bills.some((b) => nums.has(norm(b)))) ? 'Bill name' : '';
     if (!by) continue;
     const own = party ? v.entries.filter((e) => key(e.ledger) === key(party) && e.side === 'Dr') : [];
     const list = own.length ? own : v.entries.filter((e) => e.side === 'Dr');
@@ -247,7 +282,7 @@ function checkBills({ invoices, settings, vouchersByDate = null, byNumber = null
     else if (was) { status = 'toCheck'; reason = `Posted by this app on ${dmy(String(was.at || '').slice(0, 10))}, but not found in Tally ${byNumber ? 'under its number' : `on ${dmy(voucher.date)}`}. Look in Tally before posting again.`; }
     else if (problems.length) { status = 'toCheck'; reason = problems.join(' '); }
     else if (!vouchers) { status = 'unchecked'; reason = 'Check with Tally first.'; }
-    else if (voucher.taxNote) reason = voucher.taxNote;
+    else { const n = [...(inv.notes || []), inv.checked ? 'Checked.' : '', voucher.taxNote].filter(Boolean); if (n.length) reason = n.join(' '); }
     return { key: inv.key, invoice: inv, voucher, problems, status, reason };
   });
   rows.sort((x, y) => x.voucher.date.localeCompare(y.voucher.date) || x.invoice.invoiceNo.localeCompare(y.invoice.invoiceNo, 'en', { numeric: true }));
@@ -279,7 +314,7 @@ function numberWindow(dates) {
 async function readByNumber(conn, invoices, masters, { tally = Tally.ask } = {}) {
   const w = numberWindow(invoices.map((i) => i.invoiceDate));
   if (!w) throw new Error('The invoices span too many days for the read by number.');
-  const list = await Tally.fetchSalesByNumber(conn, invoices.map((i) => i.invoiceNo), w.from, w.to, { tally });
+  const list = await Tally.fetchSalesByNumber(conn, invoices.flatMap((i) => [i.invoiceNo, ...(i.altNumbers || [])]), w.from, w.to, { tally });
   const typesKnown = (masters.types || []).some((x) => isSalesType(x.name, masters.types));
   return typesKnown ? list.filter((v) => isSalesType(v.type, masters.types)) : list;
 }
@@ -297,7 +332,7 @@ async function readTally(settings, dates, { tally = Tally.ask, onDate = () => {}
   const kept = (list) => (typesKnown ? list.filter((v) => isSalesType(v.type, masters.types)) : list);
   let quick = typesKnown ? (quickStart === 'proven' ? 'proven' : 'unproven') : 'off';
   // Invoice numbers the read can ask for, over a window it allows; else the date reads only, and what was proven stays.
-  const canNumber = !!(invoices && invoices.length && numberWindow(invoices.map((i) => i.invoiceDate)) && invoices.every((i) => /^[A-Za-z0-9/._-]{1,60}$/.test(String(i.invoiceNo || '').trim())));
+  const canNumber = !!(invoices && invoices.length && numberWindow(invoices.map((i) => i.invoiceDate)) && invoices.every((i) => [i.invoiceNo, ...(i.altNumbers || [])].every((n) => /^[A-Za-z0-9/._-]{1,60}$/.test(String(n || '').trim()))));
   let number = typesKnown && canNumber ? (numberStart === 'proven' ? 'proven' : 'unproven') : '';
   if (number === 'proven') {
     onDate(0, 1, '', true, 'number');
@@ -376,4 +411,4 @@ async function post(settings, company, plan, { tally = Tally.ask, send = Tally.p
   return { done, failed, stopped, landed, notTried: plan.rows.filter((r) => !tried.has(r.key)).map((r) => r.invoice.invoiceNo) };
 }
 
-module.exports = { GST_STATES, partyGstFor, isSalesType, partyFor, partyState, ledgersWithCode, narrationFor, buildVoucher, voucherXml, importEnvelope, findInTally, checkBills, summarize, datesOf, readTally, readByNumber, numberWindow, planFrom, post, dmy, rupees, MAX_DATES };
+module.exports = { GST_STATES, partyGstFor, isSalesType, partyFor, partyByName, partyState, ledgersWithCode, narrationFor, buildVoucher, voucherXml, importEnvelope, findInTally, checkBills, summarize, datesOf, readTally, readByNumber, numberWindow, planFrom, post, dmy, rupees, MAX_DATES };

@@ -39,7 +39,7 @@ async function setUp(t, fake) {
   t.after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   fs.writeFileSync(path.join(dir, 'TEST.xlsx'), 'made-up');
   const call = loadController(dir);
-  await call('settings:save', { tally: { host: '127.0.0.1', port: server.address().port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off' });
+  await call('settings:save', { needRegister: false, tally: { host: '127.0.0.1', port: server.address().port }, voucherType: 'Spare Sales', salesLedger: 'Sales Spares 18%', salesIgstLedger: 'Interstate Sales Spares 18%', cgstLedger: 'Output CGST', sgstLedger: 'Output SGST', igstLedger: 'Output IGST', roundLedger: 'Round Off' });
   await call('file:open');
   return { call, dir };
 }

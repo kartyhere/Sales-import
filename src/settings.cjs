@@ -35,6 +35,19 @@ function cleanDealers(list) {
   }
   return out.sort((a, b) => a.code.localeCompare(b.code));
 }
+// Party name (from the tax register) → Tally party ledger, for bills only in the tax register, which carry no dealer code
+// (0.1.7, karty 2 Jan 2027). Set on the Dealer codes page, or found in Tally by the ledger's name and saved (from 'found').
+const nameKey = (v) => t(v, 120).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+function cleanParties(list) {
+  const out = []; const seen = new Set();
+  for (const d of Array.isArray(list) ? list : []) {
+    const name = t(d && d.name, 120), k = nameKey(name), ledger = t(d && d.ledger);
+    if (!k || !ledger || seen.has(k)) continue;
+    seen.add(k); out.push({ name, ledger, from: d.from === 'found' ? 'found' : 'set' });
+    if (out.length >= MAX_DEALERS) break;
+  }
+  return out.sort((a, b) => nameKey(a.name).localeCompare(nameKey(b.name)));
+}
 function cleanColumns(c) {
   const out = {};
   for (const k of FIELD_KEYS) out[k] = t(c && c[k], 60);
@@ -65,6 +78,13 @@ function cleanSettings(input = {}) {
     homeState: /^\d{2}$/.test(String(i.homeState || '')) ? String(i.homeState) : '32', // Kerala
     columns: cleanColumns(i.columns),
     dealers: cleanDealers(i.dealers),
+    parties: cleanParties(i.parties),
+    // 0.1.7 (karty, 2 Jan 2027): the tax register is the original bill register; nothing posts until it is uploaded
+    // after the warehouse Excel.
+    needRegister: typeof i.needRegister === 'boolean' ? i.needRegister : true,
+    // The GST rate the ledgers above are for (the sales, CGST, SGST and IGST ledgers). A bill at any other rate needs that
+    // rate's own ledgers (Settings › Ledgers, or on the page); none are guessed (karty, 2 Jan 2027).
+    defaultRate: /^\d{1,2}(\.\d{1,2})?$/.test(String(i.defaultRate == null ? '' : i.defaultRate).trim()) ? String(Number(i.defaultRate)) : '18',
     // 0.1.3 (karty, 28 Dec 2026): keep the ledger found in Tally for each new dealer code, so later checks use it straight
     // away. Each check still confirms the ledger is in Tally.
     keepFound: typeof i.keepFound === 'boolean' ? i.keepFound : true,
@@ -93,10 +113,44 @@ function saveFound(s, found) {
   }
   return changed ? { ...s, dealers: cleanDealers([...by.values()]), saved: changed } : null;
 }
-// The ledgers for one tax rate: the rate's own row where filled, else the defaults.
+// The ledgers for one tax rate: the rate's own row where filled, else the defaults, but only for the rate the defaults are
+// for (Settings › Ledgers, 18% unless set). Any other rate takes only its own row's ledgers; an empty box stays empty, so
+// the invoice waits To check for it (0.1.7, karty 2 Jan 2027: no ledger is guessed).
 function ledgersForRate(s, rate) {
   const row = (s.rates || []).find((r) => Number(r.rate) === Number(rate)) || {};
-  return { sales: row.sales || s.salesLedger, salesIgst: row.salesIgst || s.salesIgstLedger, cgst: row.cgst || s.cgstLedger, sgst: row.sgst || s.sgstLedger, igst: row.igst || s.igstLedger };
+  const own = Number(rate) !== Number(s.defaultRate || 18);
+  const pickL = (k, d) => row[k] || (own ? '' : d);
+  return { sales: pickL('sales', s.salesLedger), salesIgst: pickL('salesIgst', s.salesIgstLedger), cgst: pickL('cgst', s.cgstLedger), sgst: pickL('sgst', s.sgstLedger), igst: pickL('igst', s.igstLedger), own };
+}
+// One rate's ledgers set from the page (0.1.7): the row for that rate, made or filled in.
+function setRate(s, input) {
+  const rate = String(Number(String(input && input.rate).replace('%', '')));
+  if (!Number.isFinite(Number(rate))) throw new Error('No GST rate.');
+  const rates = (s.rates || []).filter((r) => Number(r.rate) !== Number(rate));
+  const was = (s.rates || []).find((r) => Number(r.rate) === Number(rate)) || {};
+  const row = { rate };
+  for (const k of ['sales', 'salesIgst', 'cgst', 'sgst', 'igst']) row[k] = input && typeof input[k] === 'string' ? t(input[k]) : (was[k] || '');
+  return { ...s, rates: cleanRates([...rates, row]) };
+}
+function setParty(s, name, ledger, from = 'set') {
+  const k = nameKey(name);
+  if (!k) throw new Error('No party name.');
+  const parties = (s.parties || []).filter((d) => nameKey(d.name) !== k);
+  if (t(ledger)) parties.push({ name: t(name, 120), ledger: t(ledger), from });
+  return { ...s, parties: cleanParties(parties) };
+}
+// As saveFound, for party names ({ name: ledger }).
+function saveFoundParties(s, found) {
+  const by = new Map((s.parties || []).map((d) => [nameKey(d.name), d]));
+  let changed = 0;
+  for (const [name, ledger] of Object.entries(found || {})) {
+    const k = nameKey(name), l = t(ledger);
+    if (!k || !l) continue;
+    const d = by.get(k);
+    if (d && (d.from !== 'found' || d.ledger === l)) continue;
+    by.set(k, { name: t(name, 120), ledger: l, from: 'found' }); changed += 1;
+  }
+  return changed ? { ...s, parties: cleanParties([...by.values()]), saved: changed } : null;
 }
 
-module.exports = { cleanSettings, cleanDealers, cleanColumns, cleanRates, setDealer, saveFound, ledgersForRate, NARRATION };
+module.exports = { cleanSettings, cleanDealers, cleanParties, cleanColumns, cleanRates, setDealer, saveFound, setParty, saveFoundParties, setRate, ledgersForRate, nameKey, NARRATION };

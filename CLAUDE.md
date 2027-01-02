@@ -8,6 +8,6 @@ Co-dealer spare sales only (no Maruti, no accessories): invoice numbers starting
 ## Privacy
 Never put real file values in code, tests, notes or commits: `test/fixtures.cjs` is made up. Party GSTINs are not read from Tally (0.1.6, karty); never store one.
 ## Map
-`sales.cjs` reads the file (headings by usual names or Settings › Columns) · `settings.cjs` · `plan.cjs` party by code, voucher, XML, duplicate check, post · `store.cjs` JSON files under userData · `controller.cjs` the handlers (no Electron) · `main.cjs` windows, sign-in, IPC · `renderer.js` page.
+`sales.cjs` reads the file (headings by usual names or Settings › Columns) · `register.cjs` reads the tax register and matches it to the warehouse bills (0.1.7: register figures post; one-file bills need Checked) · `settings.cjs` · `plan.cjs` party by code, voucher, XML, duplicate check, post · `store.cjs` JSON files under userData · `controller.cjs` the handlers (no Electron) · `main.cjs` windows, sign-in, IPC · `renderer.js` page.
 ## Release
 Bump `package.json`, add to `CHANGES.md`, run `npm test` and the window test (`npm run smoke` under xvfb). Release only after karty says so: bump the version and push to main; GitHub Actions builds the .exe and makes Release v<version> with it (public repo kartyhere/Sales-import).
