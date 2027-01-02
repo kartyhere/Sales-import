@@ -11,3 +11,6 @@ td .usual { color: var(--t-muted); font-size: 12px; white-space: normal; }
 #postDialog form { overflow-y: auto; overscroll-behavior: contain; }
 /* 0.1.5: a long message (the check's times) wraps onto more lines instead of running over the line below. */
 .view > .message, .view > .info { flex-shrink: 0; }
+
+/* 0.1.7: six steps (the tax register is step 02) on one row. */
+.steps { grid-template-columns: repeat(6, minmax(0, 1fr)); }

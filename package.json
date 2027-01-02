@@ -1,6 +1,6 @@
 {
   "name": "sales-import",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Posts co-dealer spare sales (16/RS invoices) from Excel into Tally as sales vouchers, each party found by its dealer code",
   "main": "src/main.cjs",
   "author": "Karthik",
